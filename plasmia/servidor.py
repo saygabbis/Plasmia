@@ -569,7 +569,7 @@ class Aba:
         if not n: return cams
         import arruma
         resto = al & ~m1 & ~m2; d1, d2 = (ni.distance_transform_edt(~z) for z in (m1, m2)); perto1 = (resto & (d1 < d2)).sum(); total = resto.sum()
-        minha, dela, dm, dd = (m1, m2, d1, d2) if perto1 >= total / 2 else (m2, m1, d2, d1); print(f'duas maos em {cams[i]["nome"]}: {perto1 / total:.2f} do braco perto da primeira', file=sys.stderr)      # o braco e de quem tem a maior parte dele por perto
+        minha, dela, dm, dd = (m1, m2, d1, d2) if perto1 >= total / 2 else (m2, m1, d2, d1); mao_t = dela; print(f'duas maos em {cams[i]["nome"]}: {perto1 / total:.2f} do braco perto da primeira', file=sys.stderr)      # o braco e de quem tem a maior parte dele por perto
         if min(perto1, total - perto1) > .3 * total: return cams      # nao da pra saber de quem e
         ys, xs = np.nonzero(al); sl = np.s_[ys.min():ys.max() + 1, xs.min():xs.max() + 1]; h, w = al[sl].shape; f = min(1, 320 / max(h, w)); tam = (max(1, round(w * f)), max(1, round(h * f))); red = lambda z: cv2.resize(z[sl].astype(np.float32), tam, interpolation=cv2.INTER_AREA) > .5
         R_, s1, s2 = red(resto), red(resto & (dd < .4 * dm)), red(resto & (dm < .7 * dd)); s1 &= R_; s2 &= R_ & ~s1; punho = np.zeros_like(al)
@@ -592,9 +592,197 @@ class Aba:
         if d > .03 * dela.sum() + 30:                                # o braco passa atras de outra coisa: a mao vira camada propria, logo atras da outra mao
             f = [ci if k == i else dict(c) for k, c in enumerate(cams)]; co = s.camada(sobra, 'mão' + cams[o]['nome'][len('braço'):].replace(' e mão', '').replace(' com luva', '')); fim = f[:i + 1] + [co] + f[i + 1:]; d = int((np.abs(antes - np.array(s.monta(fim)).astype(int)).max(2) > 40).sum())
             if d > .03 * dela.sum() + 30: print(f'maos: mudaria {d} px', file=sys.stderr); return cams
-        print(f'mao devolvida: {int(dela.sum())} px em {co["nome"]}', file=sys.stderr); s.m['prontas'] = [co['id']]; return fim      # nada de completar: a IA desenha uma segunda mao grudada nela (6 tentativas, 22/12)
+        print(f'mao devolvida: {int(dela.sum())} px em {co["nome"]}', file=sys.stderr); s.m['prontas'] = s.m.get('prontas', []) + [co['id']]
+        try: return s.mao_espelho(fim, ci['id'], minha, co['id'], mao_t & dela)      # a IA desenha uma segunda mao grudada (18 tentativas, 22/12): os dedos vem da outra mao
+        except Exception as e: print('mao_espelho', repr(e), file=sys.stderr); return fim
+    PE = ('pé', 'bota', 'sapato', 'salto', 'tênis', 'sandália')
+    def pernas(s, ia, cams):
+        """Pernas cruzadas que vieram juntas: o contorno da perna da frente sai do proprio sapato e para no traco. A de tras fica com o resto."""
+        pes = [c for c in cams if c['nome'].startswith(s.PE) and c['nome'].endswith(('esquerda', 'direita'))]; i = next((k for k, c in enumerate(cams) if c['nome'] == 'perna'), None); e8 = np.ones((3, 3))
+        if i is None or len(pes) != 2 or not cams[i]['ver']: return cams
+        c = cams[i]; a = s.cheia(c); m = a[..., 3] > 60; f = Image.new('RGBA', (s.v['W'], s.v['H']), 'white'); f.alpha_composite(Image.fromarray(a)); arq = f'{s.dir}/tmp_perna.png'; f.convert('RGB').save(arq); pes = sorted(pes, key=lambda p: -(p['y'] + p['h'])); tent = []
+        def eixo(p):                                           # do sapato pra cima, pelo meio da canela, ate as pernas se juntarem
+            z = s.cheia(p)[..., 3] > 60; k = m & ni.binary_dilation(z, e8, max(4, c['h'] // 80)); ys = np.nonzero(k.any(1))[0]
+            if not len(ys): return []
+            y = int(ys[len(ys) // 2]); x = np.nonzero(k[y])[0].mean(); lg = None; r = []
+            while y > c['y'] + .3 * c['h']:
+                l, _ = ni.label(m[y]); q = l[int(np.clip(x, 0, m.shape[1] - 1))]
+                if not q: break
+                xs = np.nonzero(l == q)[0]
+                if lg is not None and len(xs) > 1.4 * lg: break
+                lg = len(xs) if lg is None else .9 * lg + .1 * len(xs); x = xs.mean(); r.append((float(x), float(y))); y -= 1
+            return [r[int(t * (len(r) - 1))] for t in (.1, .5, .9)] if len(r) > 5 else []
+        E_ = [eixo(p) for p in pes]; yc = int(c['y'] + .2 * c['h']); xs = np.nonzero(m[yc])[0]
+        if not E_[0] or len(xs) < 12: return cams
+        for lado in (0, 1):
+            cx = [(float(xs[int(q * (len(xs) - 1))]), float(yc)) for q in ((.2, .8) if lado == 0 else (.8, .2))]; pts = E_[0] + cx[:1] + E_[1] + cx[1:]; labs = [1] * (len(E_[0]) + 1) + [0] * (len(E_[1]) + 1); sai = f'{s.dir}/tmp_pm{lado}.png'
+            ia('contorno', img=arq, pts=pts, labs=labs, sai=sai); z = np.array(Image.open(sai).convert('L')) > 127; z &= m
+            for w in (z, m & ~z):                              # migalha vai pro outro lado
+                l, n = ni.label(w, e8); q = np.bincount(l.ravel()); q[0] = 0; z ^= w & (q < .03 * max(1, q.max()))[l]
+            maior = lambda w: (lambda q: q[1:].max() / max(1, w.sum()) if len(q) > 1 else 0)(np.bincount(ni.label(w, e8)[0].ravel())); part = z.sum() / m.sum(); b = ni.binary_dilation(z, e8, 1) & m & ~z; g = cv2.cvtColor(a[..., :3], cv2.COLOR_RGB2GRAY).astype(np.float32); esc = float((ni.maximum_filter(g, 9) - ni.minimum_filter(g, 5))[b].mean()) if b.any() else 0      # a divisa boa passa em cima do traco
+            print(f'pernas: lado {lado}, parte {part:.2f}, inteiras {maior(z):.2f} {maior(m & ~z):.2f}, traco {esc:.0f}', file=sys.stderr)
+            if .25 < part < .8 and maior(z) > .97: tent.append((esc * maior(m & ~z), z))
+        if not tent or max(tent, key=lambda t: t[0])[0] < 25: return cams
+        z = max(tent, key=lambda t: t[0])[1]; import arruma
+        esc_ = m & (s.topo(cams) != i); esc_[int(c['y'] + .5 * c['h']):] = False; ys = np.nonzero(esc_.sum(1) > 3)[0]      # a coxa escondida pela saia: a linha entre as duas continua reta, colada no traco
+        if len(ys):
+            y1 = min(m.shape[0] - 1, ys.max() + 4); zl = np.nonzero(z[y1:y1 + max(8, c['h'] // 8)].any(0))[0]; ol = np.nonzero((m & ~z)[y1:y1 + max(8, c['h'] // 8)].any(0))[0]; e1 = len(zl) > 0 and len(ol) > 0 and zl.mean() < ol.mean(); P_ = []
+            for y in range(y1, min(m.shape[0], y1 + max(24, c['h'] // 8))):
+                q, r = z[y], (m & ~z)[y]
+                if q.sum() < 4 or r.sum() < 4: continue
+                e_, d_ = (q, r) if e1 else (r, q); P_.append((y, int((np.cumsum(e_) + d_.sum() - np.cumsum(d_)).argmax()) + .5))      # onde a linha separa melhor: fiapo do outro lado nao puxa
+            if len(P_) > 6:
+                P_ = np.array(P_, float); k_ = np.polyfit(*P_.T, 1); er = np.abs(P_[:, 1] - np.polyval(k_, P_[:, 0])); k_ = np.polyfit(*P_[er <= max(1.5, np.median(er) * 1.5)].T, 1); rel = arruma.relevo(a); xl = {}
+                for y in range(y1, c['y'] - 1, -1): x = int(np.polyval(k_, y)); w = slice(max(0, x - 9), x + 10); g_ = rel[y, w] * np.hanning(21)[1:-1][:len(rel[y, w])]; xl[y] = w.start + int(g_.argmax()) if len(g_) and g_.max() > .15 else x
+                yy = sorted(xl); xs_ = ni.median_filter(np.array([xl[y] for y in yy], float), 15, mode='nearest')
+                for y, x in zip(yy, xs_): q = np.arange(m.shape[1]) <= x; z[y] = (q if e1 else ~q) & m[y]
+        for w_ in (z, m & ~z): l, n = ni.label(ni.binary_opening(w_, e8, 1), e8); q = np.bincount(l.ravel()); q[0] = 0; z ^= w_ & ~ni.binary_dilation((q > .03 * max(1, q.max()))[l] & (l > 0), e8, 2)      # fio solto vai com a outra perna
+        d1, d2 = (ni.distance_transform_edt(~q) for q in (z, m & ~z)); z = d1 <= d2; fr, tr = a.copy(), a.copy(); fr[~z] = 0; tr[z] = 0; lados = [p['nome'].rsplit(' ', 1)[1] for p in pes]
+        novas = [s.camada(fr, 'perna ' + lados[0]), s.camada(tr, 'perna ' + lados[1])]; s.m['prontas'] = s.m.get('prontas', []) + [x['id'] for x in novas if x]      # a IA punha volume na coxa de tras
+        if not all(novas): return cams
+        print('pernas separadas', file=sys.stderr); return cams[:i] + novas + cams[i + 1:]
+    def agrega(s, ia, cams):
+        """Fone com hastes, copos e enfeites soltos: tudo que encosta nele e a IA diz que e fone fica numa camada so."""
+        e8 = np.ones((3, 3)); o = f"{s.dir}/img/{s.v['original']}"; i = next((k for k, c in enumerate(cams) if c['nome'].startswith('fone')), None)
+        if i is None: return cams
+        u = np.zeros((s.v['H'], s.v['W']), bool); fid = cams[i]['id']
+        for x in ia('acha', img=o, texto='headphones', corte=.25, sai=f'{s.dir}/tmp_a')['r'][:4]: u |= np.array(Image.open(x['m']).convert('L')) > 127
+        lab = lambda a, m: cv2.cvtColor(a[m][:, :3][None], cv2.COLOR_RGB2LAB)[0].astype(float); S = s.tela(); mudou = True; grupo = s.topo(cams) == i; feitos = set(); tons = []
+        while mudou:
+            mudou = False; topo = s.topo(cams); antes = np.array(s.monta(cams)).astype(int)
+            for k, c in enumerate(cams):
+                if not c['nome'].startswith('pedaço solto') or c['id'] in feitos: continue
+                v = topo == k; n = v.sum()
+                if n < 60: continue
+                den = (u & v).sum() / n; toca = (ni.binary_dilation(grupo, e8, 5) & v).sum(); print(f"agrega {c['nome']}: {int(n)} px, dentro {den:.2f}, toca {int(toca)}", file=sys.stderr)
+                med = np.median(lab(S, v), 0); escuro = np.median(lab(S, v), 0)[0] < 60 and (lab(S, grupo)[:, 0] < 60).mean() > .12 and ni.distance_transform_edt(~grupo)[v].min() < .8 * np.sqrt(n); par = any(np.abs(med - t).max() < 9 and .15 < n / q < 6 for t, q in tons)      # o mesmo enfeite, do outro lado da cabeca
+                if not (den > .6 or par or escuro and tons or toca > .4 * np.sqrt(n) and (den > .2 or (np.abs(np.median(lab(S, v), 0) - np.median(lab(S, topo == next(j for j, y in enumerate(cams) if y['id'] == fid)), 0))[1:] < 14).all())): continue
+                j = next(q for q, y in enumerate(cams) if y['id'] == fid); f, p = s.cheia(cams[j]), s.cheia(c); melhor = None
+                for so in (False, True):                       # inteira; se a parte escondida atrapalhar, so o que se ve
+                    p2 = p.copy(); p2[~ni.binary_dilation(v, e8, 1) if so else np.zeros_like(v)] = 0; r = Image.fromarray(f); r.alpha_composite(Image.fromarray(p2)); novo = s.camada(np.array(r), cams[j]['nome'], id=fid, ver=True)
+                    for onde in (j, k):
+                        l = [novo if q == onde else y for q, y in enumerate(cams) if q not in (j, k) or q == onde]; d = (np.abs(np.array(s.monta(l)).astype(int) - antes).max(2) > 40).sum()
+                        if melhor is None or d < melhor[0]: melhor = (d, l)
+                    if melhor[0] < .02 * n + 10: break
+                if melhor[0] < .05 * n + 15: print(f"juntou {c['nome']} no fone", file=sys.stderr); cams = melhor[1]; grupo |= v; tons.append((med, n)); mudou = True; feitos.clear(); break
+                print(f"agrega: mudaria {int(melhor[0])} px", file=sys.stderr); feitos.add(c['id'])
+        return cams
+    def expulsa(s, ia, cams):
+        """Mecha de cabelo que veio presa nos oculos ou no chapeu: volta pro cabelo que esta atras dela."""
+        from scipy.spatial import cKDTree
+        e8 = np.ones((3, 3)); o = f"{s.dir}/img/{s.v['original']}"; S = s.tela(); LAB = cv2.cvtColor(S, cv2.COLOR_RGB2LAB).astype(np.float32)
+        for c0 in list(cams):
+            t = next((t for t, p in nomes.T['óculos'] + nomes.T['chapéu ou enfeite'] if p == nomes.base(c0['nome'])), None)
+            if t is None or nomes.base(c0['nome']).startswith('fone') or t in ('hair ornament', 'animal ears', 'horns', 'covered eyes', 'blindfold'): continue
+            topo = s.topo(cams); i = next(k for k, x in enumerate(cams) if x['id'] == c0['id']); v = topo == i; u = np.zeros_like(v)
+            for x in ia('acha', img=o, texto=t.replace(' on head', ''), corte=.35, sai=f'{s.dir}/tmp_a')['r'][:2]: u |= np.array(Image.open(x['m']).convert('L')) > 127
+            if (u & v).sum() < .5 * v.sum(): continue
+            fora = ni.binary_opening(v & ~ni.binary_dilation(u, e8, 2), e8, 1); l, n = ni.label(fora, e8); sai = {}
+            dentro = cKDTree(LAB[v & u][::max(1, int((v & u).sum()) // 6000)])
+            for k in range(1, n + 1):
+                z = l == k
+                if z.sum() < 60: continue
+                viz = topo[ni.binary_dilation(z, e8, 4) & ~v]; viz = [j for j in viz[viz > i] if cams[j]['nome'].startswith('cabelo')]
+                if not viz: continue
+                j = int(np.bincount(viz).argmax()); perto = (topo == j) & ni.binary_dilation(z, e8, 60)
+                if perto.sum() < 60: continue
+                p = LAB[z]; meu, dele = dentro.query(p)[0].mean(), cKDTree(LAB[perto][::max(1, int(perto.sum()) // 6000)]).query(p)[0].mean(); print(f"{c0['nome']}: lasca de {int(z.sum())} px, cor {meu:.1f} x {dele:.1f} de {cams[j]['nome']}", file=sys.stderr)
+                if dele < meu: sai[j] = sai.get(j, np.zeros_like(v)) | z
+            if not sai: continue
+            f = list(cams); a = s.cheia(cams[i]); tudo = np.zeros_like(v)
+            for j, z in sai.items():
+                z = ni.binary_dilation(z, e8, 3) & v & ~u; b = s.cheia(cams[j]); b[z, :3] = S[z]; b[z, 3] = 255; f[j] = s.camada(b, cams[j]['nome'], id=cams[j]['id'], ver=cams[j]['ver'], **{q: cams[j][q] for q in ('prof', 'presa') if q in cams[j]}); tudo |= z
+            a[tudo] = 0; f[i] = s.camada(a, c0['nome'], id=c0['id'], ver=c0['ver'], **{q: c0[q] for q in ('prof', 'presa') if q in c0})
+            if all(f):                                         # no meio do caminho ha outra peca: a beirada dela aparecia com a cor errada
+                ruim = (np.abs(np.array(s.monta(f)).astype(int) - np.array(s.monta(cams)).astype(int)).max(2) > 24) & tudo; t2 = s.topo(f)
+                for j in range(i + 1, max(sai)):
+                    b = s.cheia(f[j]); q = ruim & (b[..., 3] > 0)
+                    if not q.any() or j in sai: continue
+                    if f[j]['nome'].startswith(('cabelo', 'pedaço')): q &= t2 == j; b[q, :3] = S[q]; b[q, 3] = 255
+                    else: b[q] = 0                             # cilio e sobrancelha: a mecha passa por cima deles, ali eles nao aparecem
+                    x = s.camada(b, f[j]['nome'], id=f[j]['id'], ver=f[j]['ver'], **{w: f[j][w] for w in ('prof', 'presa') if w in f[j]}); f[j] = x or f[j]
+            d = (np.abs(np.array(s.monta(f)).astype(int) - np.array(s.monta(cams)).astype(int)).max(2) > 40).sum()
+            if all(f) and d < .05 * tudo.sum() + 15: print(f"{c0['nome']}: {int(tudo.sum())} px voltam pro cabelo", file=sys.stderr); cams = f
+            else: print(f"{c0['nome']}: devolver mudaria {int(d)} px", file=sys.stderr)
+        return cams
+    ENFEITES = ('star hair ornament', 'hairclip', 'hair ornament', 'heart hair ornament', 'x hair ornament', 'food-themed hair ornament', 'hair flower')
+    def enfeites(s, ia, cams, g):
+        """Estrela, presilha e bolinha desenhadas no cabelo: saem pra uma camada so, e o cabelo e fechado por baixo."""
+        e8 = np.ones((3, 3)); o = f"{s.dir}/img/{s.v['original']}"; cab = [k for k, c in enumerate(cams) if c['nome'].startswith('cabelo')]; termos = [t for t in s.ENFEITES if g.get(t, 0) > .3]
+        print('enfeites pedidos:', termos, file=sys.stderr)
+        if not cab or not termos: return cams
+        S = s.tela(); LAB = cv2.cvtColor(S, cv2.COLOR_RGB2LAB).astype(np.float32); topo = s.topo(cams); u = np.zeros(topo.shape, bool)
+        d = np.isin(topo, cab); ys, xs = np.nonzero(d); L = int(max(260, np.ptp(ys) / 2.2, np.ptp(xs) / 2.2)); img = Image.fromarray(np.where(d[..., None], S, 255).astype(np.uint8))      # de perto: sao pequenos demais no desenho inteiro
+        for t in dict.fromkeys(['star' if 'star' in t else 'heart' if 'heart' in t else 'flower' if 'flower' in t else 'hair clip' for t in termos]):
+            for y0 in range(ys.min(), ys.max(), int(L * .75)):
+                for x0 in range(xs.min(), xs.max(), int(L * .75)):
+                    if d[y0:y0 + L, x0:x0 + L].mean() < .08: continue
+                    q = img.crop((x0, y0, x0 + L, y0 + L)); fz = 900 / L; arq = f'{s.dir}/tmp_cab.png'; q.resize((900, 900), Image.LANCZOS).save(arq)
+                    for x in ia('acha', img=arq, texto=t, corte=.2, sai=f'{s.dir}/tmp_e')['r'][:8]:
+                        z = np.array(Image.open(x['m']).convert('L').resize((L, L), Image.BILINEAR)) > 127; m = np.zeros_like(u); h, w = m[y0:y0 + L, x0:x0 + L].shape; m[y0:y0 + L, x0:x0 + L] = z[:h, :w]; n = m.sum()
+                        if n < 60 or n > .003 * m.size or (d & m).sum() < .85 * n: continue
+                        anel = ni.binary_dilation(m, e8, 6) & ~ni.binary_dilation(m, e8, 2) & d; nuc = ni.binary_erosion(m, e8, 2); nuc = nuc if nuc.sum() > 20 else m
+                        dif = float(np.linalg.norm((np.median(LAB[nuc], 0) - np.median(LAB[anel], 0))[1:])) if anel.sum() > 20 else 0; ys_, xs_ = np.nonzero(m); cheio = n / ((np.ptp(ys_) + 1) * (np.ptp(xs_) + 1)); print(f'enfeite {t}: {int(n)} px em {int(xs_.mean())},{int(ys_.mean())}, cor {dif:.0f}, cheio {cheio:.2f}', file=sys.stderr)
+                        if dif <= 22: continue
+                        from scipy.spatial import cKDTree
+                        viz = LAB[ni.binary_dilation(m, e8, 80) & ~ni.binary_dilation(m, e8, 3) & d]; igual = float((cKDTree(viz[::max(1, len(viz) // 6000)]).query(LAB[nuc][::max(1, int(nuc.sum()) // 2000)])[0] < 5).mean()) if len(viz) else 1; print(f'  cor que ja existe no cabelo: {igual:.2f}', file=sys.stderr)      # sombra do proprio cabelo nao e enfeite
+                        if igual < .35 and cheio > .35 and .4 < (np.ptp(ys_) + 1) / (np.ptp(xs_) + 1) < 2.5: u |= m
+        if not u.any(): return cams
+        z = ni.binary_dilation(u, e8, 2) & np.isin(topo, cab); f = list(cams)
+        for k in cab:
+            q = z & (topo == k)
+            if not q.any(): continue
+            a = s.cheia(cams[k]); q &= a[..., 3] > 127; ys, xs = np.nonzero(q); sl = np.s_[max(0, ys.min() - 20):ys.max() + 21, max(0, xs.min() - 20):xs.max() + 21]; r = a[sl]; buraco = q[sl] | (r[..., 3] < 128); cheio = cv2.inpaint(cv2.cvtColor(r[..., :3], cv2.COLOR_RGB2BGR), buraco.astype(np.uint8), 4, cv2.INPAINT_TELEA)[..., ::-1]; r[q[sl], :3] = cheio[q[sl]]; a[sl] = r
+            f[k] = s.camada(a, cams[k]['nome'], id=cams[k]['id'], ver=cams[k]['ver'], **{w: cams[k][w] for w in ('prof', 'presa') if w in cams[k]})
+        im = np.dstack([np.array(s.monta(cams))[..., :3], (z * 255).astype(np.uint8)]); im[~z] = 0; f.insert(min(k for k in cab if (z & (topo == k)).any()), s.camada(im, 'enfeites do cabelo')); d = (np.abs(np.array(s.monta(f)).astype(int) - np.array(s.monta(cams)).astype(int)).max(2) > 40).sum()
+        if d > .05 * z.sum() + 15: print(f'enfeites: mudaria {int(d)} px', file=sys.stderr); return cams
+        print(f'enfeites separados: {int(z.sum())} px', file=sys.stderr); return f
+    def espalhada(s, c):
+        l, n = ni.label(s.cheia(c)[..., 3] > 60, np.ones((3, 3))); q = np.bincount(l.ravel())[1:]; return bool(len(q) and (q > .01 * q.sum()).sum() >= 3 and q.max() < .7 * q.sum())
+    def mao_espelho(s, cams, frente, m_frente, tras, m_tras):
+        """Dedos escondidos da mao de tras: a mao da frente, espelhada e encaixada nela, so embaixo do que tampa. O que se ve nao muda."""
+        from scipy.optimize import minimize
+        e8 = np.ones((3, 3)); i, o = (next(k for k, c in enumerate(cams) if c['id'] == q) for q in (frente, tras)); A_, B = s.cheia(cams[i]), s.cheia(cams[o]); v = np.ones(m_tras.shape, np.float32)
+        for c in cams[:o]:
+            if c['ver']: v *= 1 - s.vista(c, cams)[..., 3] / 255.
+        tampa = v < .015; ys, xs = np.nonzero(m_frente); yt, xt = np.nonzero(m_tras); R = int(1.6 * max(np.ptp(ys), np.ptp(xs))); cy, cx = yt.mean(), xt.mean(); y0, x0 = int(max(0, cy - R)), int(max(0, cx - R)); sl = np.s_[y0:int(cy + R), x0:int(cx + R)]
+        k = 110 / R; red = lambda q: cv2.resize(q[sl].astype(np.float32), None, fx=k / 2 * 2, fy=k, interpolation=cv2.INTER_AREA); Vv, Tt = red(m_tras), red(tampa & ~m_tras); outra = np.clip(red(B[..., 3] > 60) - Vv, 0, 1); Ff = np.clip(1 - Vv - Tt - outra, 0, 1); fy, fx = ys.mean(), xs.mean(); molde = cv2.GaussianBlur(m_frente.astype(np.float32), (0, 0), .4 / k)
+        def mat(p):                                            # do lugar novo pra mao da frente (espelhada no x)
+            tx, ty, ang, e = p; c_, s_ = np.cos(ang) / e, np.sin(ang) / e; Ai = np.array([[-c_, -s_], [-s_, c_]]); return np.c_[Ai, np.array([fx, fy]) - Ai @ np.array([tx, ty])]
+        def leva(q, p, inter, esc=1.):
+            Mx = mat(p); tam = Vv.shape if esc != 1 else m_tras[sl].shape; Ms = np.c_[Mx[:, :2] / esc, Mx[:, 2] + Mx[:, :2] @ np.array([x0, y0])]; return cv2.warpAffine(q, Ms.astype(np.float32), tam[::-1], flags=inter | cv2.WARP_INVERSE_MAP)
+        sv = Vv.sum() + 1e-6
+        def custo(p):
+            if not .75 < p[3] < 1.25 or abs(p[2]) > 1.2: return 9.
+            w = leva(molde, p, cv2.INTER_LINEAR, k); return float(((1 - w) * Vv).sum() / sv + 1.3 * (w * Ff).sum() / sv + .25 * (w * outra).sum() / sv + .5 * abs(p[3] - 1))
+        ini = sorted((custo((cx + dx, cy + dy, ang, 1.)), (cx + dx, cy + dy, ang, 1.)) for dx in np.linspace(-.35, .6, 8) * np.ptp(ys) for dy in np.linspace(-.3, .5, 7) * np.ptp(ys) for ang in np.radians(np.arange(-60, 61, 12)))[:6]
+        m = min((minimize(custo, p, method='Nelder-Mead', options=dict(maxiter=220, initial_simplex=np.array([p] + [np.array(p) + d for d in np.diag([12, 12, .15, .06])]))) for _, p in ini), key=lambda r: r.fun); print(f'mao espelhada: custo {m.fun:.2f}, angulo {np.degrees(m.x[2]):.0f}, tamanho {m.x[3]:.2f}', file=sys.stderr); s.ult_mao = m
+        if m.fun > .45: return cams
+        so = A_.copy(); so[~ni.binary_dilation(m_frente, e8, 1)] = 0; pm = so.astype(np.float32); pm[..., :3] *= pm[..., 3:] / 255.; w = np.zeros_like(pm); w[sl] = leva(pm, m.x, cv2.INTER_AREA if m.x[3] < 1 else cv2.INTER_LINEAR); al = w[..., 3:]; cor = np.where(al > 0, w[..., :3] * 255. / np.maximum(al, 1), 0)
+        nova = tampa & (al[..., 0] > 8) & (B[..., 3] < 250); l, n = ni.label(nova | m_tras, e8); nova &= np.isin(l, np.unique(l[m_tras])); C = B.copy(); a1 = B[..., 3:] / 255.; C[nova] = np.concatenate([B[..., :3] * a1 + cor * (1 - a1), np.maximum(B[..., 3:], al)], 2)[nova].clip(0, 255).round().astype(np.uint8)
+        f = list(cams); f[o] = s.camada(C, cams[o]['nome'], id=cams[o]['id'], ver=True); d = int((np.abs(np.array(s.monta(f)).astype(int) - np.array(s.monta(cams)).astype(int)).max(2) > 40).sum()); print(f'dedos escondidos: {int(nova.sum())} px, desenho muda {d} px', file=sys.stderr); return f if d < 20 else cams
+    def raspas(s, cams):
+        """Lasca de roupa que veio no braco: vai pra roupa que esta logo atras."""
+        e8 = np.ones((3, 3)); S = s.tela()
+        for c0 in [c for c in cams if c['nome'].startswith('braço')]:
+            i = next(k for k, c in enumerate(cams) if c['id'] == c0['id']); topo = s.topo(cams); a = s.cheia(cams[i]); m = a[..., 3] > 60; ys, xs = np.nonzero(m)
+            if not len(ys): continue
+            r = max(2, round(.012 * max(np.ptp(ys), np.ptp(xs)))); nu = cv2.erode(np.pad(m, 1).astype(np.uint8), cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (2 * r + 1,) * 2))[1:-1, 1:-1]; l, n = ni.label(nu, e8); q = np.bincount(l.ravel()); q[0] = 0; firme = ni.distance_transform_edt(~((q > .02 * max(1, q.max()))[l] & (l > 0))) <= 1.9 * r + 1; pele = cv2.cvtColor(a[..., :3], cv2.COLOR_RGB2HSV); clara = (pele[..., 2] > 200) & (pele[..., 1] < 110); l, n = ni.label(m & ~firme, e8); f = list(cams); tudo = np.zeros_like(m)
+            for k in range(1, n + 1):
+                z = l == k; v = ni.binary_dilation(z, e8, 1) & (topo == i) & (a[..., 3] > 0)
+                if z.sum() < 12 or (clara & z).sum() > .3 * z.sum(): continue
+                viz = topo[ni.binary_dilation(z, e8, 3) & ~m]; viz = [j for j in viz if j >= 0 and j != i and cams[j]['nome'].startswith(('roupa', 'camis', 'jaqueta', 'casaco', 'vestido', 'uniforme', 'saia'))]
+                if len(viz) < 6: continue
+                j = int(np.bincount(viz).argmax()); b = s.cheia(f[j]); b[v, :3] = S[v]; b[v, 3] = 255; f[j] = s.camada(b, cams[j]['nome'], id=cams[j]['id'], ver=cams[j]['ver']); tudo |= z | v
+            if not tudo.any(): continue
+            a[tudo] = 0; f[i] = s.camada(a, c0['nome'], id=c0['id'], ver=c0['ver']); d = (np.abs(np.array(s.monta(f)).astype(int) - np.array(s.monta(cams)).astype(int)).max(2) > 40).sum(); print(f"raspas de {c0['nome']}: {int(tudo.sum())} px, muda {int(d)}", file=sys.stderr)
+            if d < .2 * tudo.sum() + 15: cams = f
+        return cams
     def nomear(s, ia, cams):
-        o = f"{s.dir}/img/{s.v['original']}"; g = ia('etiquetas', img=o)['t']; s.m['etiquetas'] = g; ns = []; cams = s.encaixa(cams); cams = s.maos(ia, s.desgruda(ia, s.acessorios(ia, cams, g), g))
+        o = f"{s.dir}/img/{s.v['original']}"; g = ia('etiquetas', img=o)['t']; s.m['etiquetas'] = g; s.m['prontas'] = []; ns = []; cams = s.encaixa(cams); cams = s.maos(ia, s.desgruda(ia, s.acessorios(ia, cams, g), g))
+        for f in (s.raspas, lambda c: s.agrega(ia, c), lambda c: s.expulsa(ia, c), lambda c: s.enfeites(ia, c, g), lambda c: s.pernas(ia, c)):
+            try: cams = f(cams)
+            except Exception as e: print('acerto', repr(e), file=sys.stderr)      # um acerto que falha nao derruba os outros
         for c in cams:
             p = None
             if nomes.base(c['nome']) in ('pedaço solto', 'objeto', 'chapéu ou enfeite', 'gola ou laço'): p = ia('etiquetas', img=f"{s.dir}/img/{c['arq']}")['t']
@@ -623,7 +811,8 @@ class Aba:
         so = {i for i, c in enumerate(cams) if c['nome'].startswith('pedaço')}; gente = np.isin(t, [i for i in range(len(cams)) if i not in so]); fora = []
         for i in so:
             q = t == i; anel = ni.binary_dilation(q, np.ones((3, 3)), 4) & ~q
-            if q.any() and gente[anel].mean() < .3: fora.append(i)
+            seg = np.isin(t, [k for k in range(len(cams)) if cams[k]['nome'].startswith(('braço', 'mão'))])[anel].mean()      # o que a mao segura nao e sobra
+            if q.any() and gente[anel].mean() < .3 and not (seg > .03 and q.sum() > .0004 * q.size): fora.append(i)
         if not fora: return cams
         im = np.zeros(t.shape + (4,), np.uint8)
         for i in sorted(fora, reverse=True): a = s.cheia(cams[i]); k = a[..., 3] >= im[..., 3]; im[k] = a[k]
@@ -797,9 +986,10 @@ class Plasmia:
         for j, c in enumerate(list(cs)):
             a.m['k'] = .9 + .1 * j / len(cs)
             if c['nome'].startswith(s.CABELO) != cabelo: continue
-            if any(w in c['nome'] for w in ('íris', 'cílios', 'sobrancelha', 'olho', 'boca', 'nariz', 'orelha', 'pescoço', 'pedaço', 'sobra')): continue
+            if any(w in c['nome'] for w in ('íris', 'cílios', 'sobrancelha', 'olho', 'boca', 'nariz', 'orelha', 'pescoço', 'pedaço', 'sobra', 'enfeites')): continue
             if c['id'] in a.m.get('prontas', ()): continue
             if a.cortada(cs, c) < .3: continue                 # ja veio inteira
+            if c['nome'].startswith(('chapéu ou enfeite', 'laço', 'gola')) and a.espalhada(c): continue      # estrelinhas soltas: a IA inventava um chapeu em volta
             diz(f"completando “{c['nome']}”"); r = a.completar(s.ia, cs, c); cs = [r if x['id'] == c['id'] else x for x in cs]
         return cs
     def recortar(s, a, aj):
