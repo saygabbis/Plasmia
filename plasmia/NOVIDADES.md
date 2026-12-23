@@ -3,6 +3,9 @@
 O Plasmia é um fork do See-through. O recorte continua sendo o do modelo deles. O que mudou é a escolha das peças, a montagem e o que é completado depois.
 
 ## 22/12/2026
+- **Dois modelos do See-through.** Depois das três rodadas do modelo atual (v0.0.2) roda também o do artigo (v0.0.1). Dele só entra o que o outro perdeu, como chapéu, visor ou bolsa, e o cabelo é limpo por baixo. Se ele falhar, o recorte segue sem ele.
+- **Dividir em partes.** Selecione um braço ou uma perna e escolha as partes, com observação se quiser ("separa a manga da pele e faz a mão inteira por baixo"). O que se vê não muda; a IA só desenha o que o tecido esconde, e avisa.
+- **Já é uma peça só.** Um PNG com fundo transparente abre direto como camada, sem passar pelo recorte.
 - **Três tamanhos.** O modelo roda em 768, 1024 e 1280 e acerta coisas diferentes em cada um. O Plasmia fica com o melhor corpo, a melhor cabeça e troca uma peça só quando a outra é claramente melhor.
 - **Peças inteiras.** Uma peça não é mais pintada por cima da outra. Pedaço repetido ou inventado sai.
 - **Esquerda e direita.** Braços, pernas, botas e sapatos saem separados, cada um na sua ordem. Pernas cruzadas também se separam.

@@ -1,6 +1,6 @@
 """python gera.py SAIDA.ipynb"""
 import base64, json, os, sys
-ARQ = [f for f in ('motor.py', 'editor.html', 'arruma.py', 'servidor.py', 'nomes.py', 'olhos.py', 'escolhe.py', 'ia.py') if os.path.exists(f)]
+ARQ = [f for f in ('motor.py', 'editor.html', 'arruma.py', 'fatia.py', 'servidor.py', 'nomes.py', 'olhos.py', 'escolhe.py', 'ia.py') if os.path.exists(f)]
 cod = '\n'.join("open(M + '/%s', 'wb').write(base64.b64decode('%s'))" % (f, base64.b64encode((open(f, 'rb').read() if f.endswith('.pt') else open(f, 'rb').read().replace(b'\r\n', b'\n'))).decode() ) for f in ARQ)
 C1 = r'''#@title 1. Ligar (uma vez por sessão, uns 4 minutos) { display-mode: "form" }
 import subprocess, os, base64
@@ -24,6 +24,7 @@ pip install -q psd-tools==1.28.0 diffusers==0.43.0 accelerate==1.16.0 timm einop
 rm -rf repo/assets; cp -r repo/common/assets repo/assets
 echo '2/3 modelos...'
 export HF_HOME=$PWD/hf_cache HF_HUB_DISABLE_PROGRESS_BARS=1
+(nohup venv/bin/python -c "from huggingface_hub import snapshot_download as s; s('layerdifforg/seethroughv0.0.1_layerdiff3d')" > /content/baixa_artigo.log 2>&1 &)      # o modelo do artigo entra como mais uma rodada
 venv/bin/python -c "
 from huggingface_hub import snapshot_download as s
 s('layerdifforg/seethroughv0.0.2_layerdiff3d'); s('24yearsold/seethroughv0.0.1_marigold'); s('skytnt/anime-seg', allow_patterns=['isnetis.ckpt'])" 2>&1 | grep -v HF_TOKEN || true

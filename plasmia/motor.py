@@ -1,5 +1,5 @@
 """Motor do Plasmia: modelos do See-through sempre carregados. Um pedido JSON por linha na entrada, respostas '@@{json}' na saida."""
-import json, os, os.path as osp, shutil, sys, time, traceback
+import gc, json, os, os.path as osp, shutil, sys, time, traceback
 sai = os.fdopen(os.dup(1), 'w', buffering=1, encoding='utf-8'); os.dup2(2, 1)       # so as respostas vao pra saida
 AQUI = osp.dirname(osp.abspath(__file__)); B = os.environ.get('PLASMIA', '/content/see-through'); REPO = B + '/repo'
 os.chdir(REPO); sys.path[:0] = [AQUI, REPO + '/common', REPO]
@@ -8,7 +8,7 @@ from PIL import Image, ImageOps
 from utils import inference_utils as iu
 from utils.torch_utils import seed_everything
 import arruma, escolhe
-LD, MG = 'layerdifforg/seethroughv0.0.2_layerdiff3d', '24yearsold/seethroughv0.0.1_marigold'
+LD, LD1, MG = 'layerdifforg/seethroughv0.0.2_layerdiff3d', 'layerdifforg/seethroughv0.0.1_layerdiff3d', '24yearsold/seethroughv0.0.1_marigold'
 fala = lambda **k: sai.write('@@' + json.dumps(k, ensure_ascii=False) + '\n')
 esr = None
 
@@ -66,7 +66,16 @@ def solta(a):
         iy, ix = arruma.ni.distance_transform_edt(~m, return_distances=False, return_indices=True); a[~m, :3] = a[iy, ix][~m][:, :3]
     return a
 
-def faz(img, saida, res=1280, passos=30, lados=True, amplia=True, semente=42, transparente=False, tentativas=1, rascunho=False, para=None, recorte=None, juntar=True, **_):
+redes = {}
+def separa(modelo, *a, **k):
+    """Roda um dos dois modelos do See-through. Placa grande guarda os dois; na pequena sai um pra entrar o outro."""
+    if modelo not in redes and torch.cuda.get_device_properties(0).total_memory < 30 * 2**30: redes.clear(); iu.layerdiff_pipeline = None; gc.collect(); torch.cuda.empty_cache()
+    iu.layerdiff_pipeline = redes.get(modelo)
+    try: return iu.apply_layerdiff(a[0], modelo, *a[1:], **k)
+    finally:
+        if iu.layerdiff_pipeline is not None: redes[modelo] = iu.layerdiff_pipeline
+
+def faz(img, saida, res=1280, passos=30, lados=True, amplia=True, semente=42, transparente=False, tentativas=1, rascunho=False, para=None, recorte=None, juntar=True, artigo=True, **_):
     t = time.time(); D = saida + '_bruto'; shutil.rmtree(D, ignore_errors=True); shutil.rmtree(saida, ignore_errors=True); os.makedirs(D)
     Etapa.para = para; torch.cuda.reset_peak_memory_stats(); aviso = ''
     if rascunho: res, passos, tentativas, juntar = 1024, 12, 1, False
@@ -90,15 +99,20 @@ def faz(img, saida, res=1280, passos=30, lados=True, amplia=True, semente=42, tr
             d = f'{D}/{k}'; o = f'{D}/pronto{k}'; os.makedirs(d); os.makedirs(o); v = lambda f: .05 + .95 * (k + f) / tentativas; q = f' ({k + 1}ª de {tentativas} tentativas)' if tentativas > 1 else ''
             ent = d + '/x.png'; im.save(ent); seed_everything(semente + k)
             Etapa.vai('separando corpo e cabeça' + q, v(0), v(.77), passos * 2)
-            if len(lista) == 1: iu.apply_layerdiff(ent, LD, save_dir=d, seed=semente + k, resolution=res, num_inference_steps=passos); usou += Etapa.n
+            if len(lista) == 1: separa(LD, ent, save_dir=d, seed=semente + k, resolution=res, num_inference_steps=passos); usou += Etapa.n
             else:
-                ps = {}; pesos = np.cumsum([0] + [r ** 2 for r in lista]) / sum(r ** 2 for r in lista)
+                ps = {}; ex = {}; pe = [2 * r ** 2 for r in lista] + [1024 ** 2] * artigo; pesos = np.cumsum([0] + pe) / sum(pe)
                 for j, r in enumerate(lista):
                     Etapa.vai(f'separando em {r} ({j + 1} de {len(lista)})' + q, v(.77 * pesos[j]), v(.77 * pesos[j + 1]), passos * 2); seed_everything(semente + k); w = f'{d}/r{r}'; os.makedirs(w)
-                    try: iu.apply_layerdiff(ent, LD, save_dir=w, seed=semente + k, resolution=r, num_inference_steps=passos); ps[r] = w + '/x'; usou += Etapa.n
+                    try: separa(LD, ent, save_dir=w, seed=semente + k, resolution=r, num_inference_steps=passos); ps[r] = w + '/x'; usou += Etapa.n
                     except ValueError as e: print('rodada', r, repr(e)[:200], file=sys.stderr)      # nao achou a cabeca neste tamanho
+                if artigo and ps:                              # o modelo do artigo: acerta pecas que o outro perde (chapeu, bota, laco). Se falhar, segue sem ele
+                    Etapa.vai('separando com o modelo do artigo' + q, v(.77 * pesos[-2]), v(.77), passos); seed_everything(semente + k); w = f'{d}/artigo'; os.makedirs(w)
+                    try: separa(LD1, ent, save_dir=w, seed=semente + k, resolution=1024, num_inference_steps=passos); ex['artigo'] = w + '/x'; usou += Etapa.n
+                    except Cancelado: raise
+                    except Exception as e: print('modelo do artigo', repr(e)[:200], file=sys.stderr); torch.cuda.empty_cache()
                 if not ps: raise RuntimeError('não achei a cabeça do personagem na imagem')
-                Etapa.vai('escolhendo as melhores peças' + q, v(.76), v(.77), 1); escolhe.junta(ps, d + '/x', res, amplia_para, lambda *x: print(*x, file=sys.stderr))
+                Etapa.vai('escolhendo as melhores peças' + q, v(.76), v(.77), 1); escolhe.junta(ps, d + '/x', res, amplia_para, lambda *x: print(*x, file=sys.stderr), extra=ex)
             Etapa.vai('calculando a profundidade' + q, v(.77), v(.89), 4); iu.apply_marigold(ent, MG, save_dir=d, seed=semente + k)
             Etapa.vai('completando falhas e acertando a ordem' + q, v(.89), v(1), 1); iu.further_extr(d + '/x', rotate=False, save_to_psd=True, tblr_split=lados); entrega(d, o, im, transparente)
             u = arruma.ULTIMO; notas.append(2 * u['fora'] + u['errado'] - .002 * min(40, u['pecas'])); print('tentativa', semente + k, u, file=sys.stderr); shutil.rmtree(d, ignore_errors=True)

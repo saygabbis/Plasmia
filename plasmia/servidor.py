@@ -8,7 +8,7 @@ import cv2, numpy as np
 from PIL import Image, ImageChops, ImageDraw, ImageOps
 from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse
-import arruma, nomes
+import arruma, fatia, nomes
 from scipy import ndimage as ni
 AQUI = os.path.dirname(os.path.abspath(__file__)); LIMITE = 80 * 2**20
 Image.MAX_IMAGE_PIXELS = 120_000_000
@@ -53,7 +53,7 @@ class Ajudante:
             l = s.p.stdout.readline()
             if not l: s.p = None; raise Falha('a IA parou no meio; tente de novo')
             if l.startswith('@@'): return json.loads(l[2:])
-IA = ('partes', 'marcas_vira', 'contorno', 'achar', 'completar', 'refazer_parte', 'expandir')
+IA = ('fatiar', 'partes', 'marcas_vira', 'contorno', 'achar', 'completar', 'refazer_parte', 'expandir')
 
 class Aba:
     CABELO_ = ('franja', 'mecha', 'ahoge', 'drill', 'maria', 'trança', 'coque', 'argola', 'rabo de cavalo')
@@ -118,6 +118,12 @@ class Aba:
             s.ped = {k: x for k, x in d.items() if k != 'laco'}
             if tipo == 'nome_aba': s.m['nome'] = limpa_nome(d['nome'], 'imagem'); s.grava(); return ''
             if tipo == 'ajustes': s.m['ajustes'] = ajusta(d['ajustes']); s.grava(); return ''
+            if tipo == 'peca':                                 # a imagem ja e uma peca recortada: vira camada sem passar pelo See-through
+                if s.v: raise Falha('essa aba já tem camadas')
+                im = Image.open(f"{s.dir}/img/{s.m['entrada']}")
+                if not s.m.get('tem_alfa'): raise Falha('essa imagem não tem fundo transparente, então não dá pra saber o que é a peça')
+                im = im.convert('RGBA'); im.thumbnail((2560, 2560), Image.LANCZOS); f = Image.new('RGBA', im.size, 'white'); f.alpha_composite(im); s.m['vers'] = [dict(W=im.width, H=im.height, original=s.guarda(f.convert('RGB')), acao='abrir peça', camadas=[])]; s.m['pos'] = 0
+                s.v['camadas'] = [s.camada(np.array(im), d.get('nome') or s.m['nome'])]; s.m['sit'] = 'pronta'; s.grava(); return ''
             if not s.v: raise Falha('essa aba ainda não tem camadas')
             if d.get('pos') is not None and d['pos'] != s.m['pos']: raise Falha('a aba mudou enquanto isso; tente de novo')
             cams = [dict(c) for c in s.v['camadas']]; por = {c['id']: c for c in cams}
@@ -346,6 +352,7 @@ class Aba:
             if not ms: raise Falha(f'não achei “{tx}” nessa imagem. Tente outra palavra ou marque com pontos')
             for k, m in enumerate(sorted(ms, key=lambda m: np.nonzero(m)[1].mean()), 1): diz(f'separando “{tx}” ({k} de {len(ms)})'); cams, i, ja = s.criar(ia, cams, m, tx + (f' {k}' if len(ms) > 1 else ''), comp)
             return f'achar {tx}'[:70], cams, mais, f'Achei {len(ms)}. Se algum veio errado, apague a camada ou desfaça.'
+        if tipo == 'fatiar': return s.fatiar(ia, cams, por[d['id']], str(d.get('partes') or '')[:200], str(d.get('obs') or '')[:400], comp, diz)
         if tipo == 'completar':
             n = 0
             for i in d['ids']:
@@ -388,6 +395,94 @@ class Aba:
             finally: s.m['vers'].pop(s.m['pos']); s.m['pos'] -= 1
             return 'expandir', cams, mais, ''
         raise Falha('edição desconhecida')
+    def fatiar(s, ia, cams, c, partes, obs, comp, diz):
+        """Divide uma peca em partes com nome, seguindo a observacao. O que se ve nunca muda; a IA so desenha o que uma parte tampa da outra."""
+        q = fatia.pedido(c['nome'], partes, obs); a = s.cheia(c); m = a[..., 3] > 60; av = []; e8 = np.ones((3, 3)); arq = s.temp(a, 'peca'); base = (re.search(r'(d[ao] |de )?(direit[ao]|esquerd[ao]|frente|trás)( \d+)?$', c['nome']) or [''])[0]
+        if not q['partes'] and not q['manga']: raise Falha('escreva em que partes dividir, por exemplo: gola, laço, botões')
+        nome = lambda p: (p + ' ' + (re.sub(r'(direit|esquerd)a', r'\1o', base) if p in ('pé', 'antebraço', 'braço') else re.sub(r'(direit|esquerd)o', r'\1a', base) if p in ('mão', 'manga', 'coxa', 'canela') else base)).strip()
+        def busca(tx, corte=.3, junta_=True):
+            diz(f'procurando “{tx}”'); r = [np.array(Image.open(x['m']).convert('L')) > 127 for x in ia('acha', img=arq, texto=tx, corte=corte, sai=f'{s.dir}/tmp_f')['r'][:8]]; r = [z & m for z in r if 60 < (z & m).sum() < .9 * m.sum()]
+            return (np.logical_or.reduce(r) if junta_ else max(r, key=np.sum)) if r else None
+        def peca(z, n):
+            x = a.copy(); x[~z] = 0; return s.camada(x, n, ver=c['ver'])
+        if q['membro']: return s.membro(ia, cams, c, a, m, q, obs, comp, diz, busca, nome, av)
+        R = m.astype(int); T = {1: c['nome']}; ps = list(q['partes']) + (['manga'] if q['manga'] == 'separa' else [])
+        for p in ps:
+            z = busca(p)
+            if z is None: av.append(f'Não achei “{p}” nessa peça.')
+            else: k = len(T) + 1; T[k] = p; R[z & (R == 1)] = k
+        R[~m] = 0; qs = [k for k in T if (R == k).sum() > 60]
+        if len(qs) < 2: raise Falha(' '.join(av) or 'essa peça já está inteira numa parte só')
+        R = s.espalha(a, R, qs); novas = {k: peca(R == k, T[k]) for k in qs}; r = s.troca(cams, c, [novas[k] for k in sorted(novas, reverse=True)])
+        if comp and 1 in novas:                                # so o que uma parte tampa da outra, e so onde ninguem ve
+            x = novas[1]; diz(f"completando “{x['nome']}”"); n = s.completar(ia, r, x, {novas[k]['id'] for k in novas if k != 1}, (nomes.base(x['nome']) + (f' ({obs})' if obs else ''))[:200], 100 if q['inteira'] else 40); p = [n if y['id'] == x['id'] else y for y in r]
+            if s.muda(cams, p) <= 20: r = p
+        return f"dividir {c['nome']}"[:70], r, {}, ' '.join(av)
+    def espalha(s, a, R, qs): v = ni.distance_transform_edt(~np.isin(R, qs), return_distances=False, return_indices=True); return np.where(a[..., 3] > 0, R[tuple(v)], 0)
+    def muda(s, antes, depois): return int((np.abs(np.array(s.monta(depois)).astype(int) - np.array(s.monta(antes)).astype(int)).max(2) > 40).sum())
+    def troca(s, cams, c, lote):
+        i = next(j for j, x in enumerate(cams) if x['id'] == c['id']); r = cams[:i] + [x for x in lote if x] + cams[i + 1:]
+        if s.muda(cams, r) > 20: raise Falha('a divisão ia mudar o desenho, então deixei a peça como estava')
+        return r
+    def membro(s, ia, cams, c, a, m, q, obs, comp, diz, busca, nome, av):
+        """Braco ou perna. O tecido e cortado na mesma dobra da pele; o que ele tampa e desenhado uma vez so (o membro nu inteiro) e so vale embaixo dele."""
+        P = fatia.MEMBRO[q['membro']]; fim = P[2]; artigo = 'a mão' if fim == 'mão' else 'o pé'; ro = next((x for x in cams if x['nome'].startswith('rosto')), None); pe = next((x for x in cams if x['nome'].startswith('pescoço')), None); tr = next((x for x in cams if nomes.base(x['nome']).startswith(('camis', 'blusa', 'vestido', 'jaqueta', 'casaco', 'uniforme'))), None); sa = next((x for x in cams if nomes.base(x['nome']).startswith(('saia', 'calça', 'short'))), None); o_ = (sa or tr) if fim == 'pé' else (pe or tr)
+        corpo = None if not o_ else (o_['x'] + o_['w'] / 2, o_['y'] + (o_['h'] * (.8 if o_ is pe or fim == 'pé' else .1))); pl = fatia.pele(a, s.cheia(ro)) if ro else None
+        if pl is not None and not .003 < pl.sum() / m.sum() < .97: pl = None
+        def maos_(arq, m_, corte=.3): return [np.array(Image.open(x['m']).convert('L')) > 127 for x in ia('acha', img=arq, texto=fim, corte=corte, sai=f'{s.dir}/tmp_f')['r'][:6]]
+        quer = fim in q['partes']; diz(f'procurando {artigo}'); arq = s.temp(a, 'peca'); mao = fatia.qual_mao(m, maos_(arq, m), corpo, pl) if quer else None; pano = None
+        if q['manga'] == 'separa':
+            pano = m & ~pl if pl is not None else busca('manga')
+            if pano is None: av.append('Não achei o tecido separado da pele nessa peça.')
+            else: pano = fatia.tecido(a, pano if mao is None else pano & ~mao, m, max(2, round(.012 * max(np.ptp(x) for x in np.nonzero(m)))))
+        r = fatia.corta(m, q['membro'], q['partes'], mao, corpo)
+        if r is None: raise Falha('essa peça é pequena demais pra dividir')
+        R, junta, grau = r; lado = max(np.ptp(x) for x in np.nonzero(m)); g = max(3, round(.02 * lado)); e8 = np.ones((3, 3)); punho = False
+        if mao is not None and pano is None:                   # punho de roupa por cima da mao: ela fica atras e cresce por baixo
+            u, v = (R != 3) & m & ni.binary_dilation(R == 3, e8, g), (R == 3) & ni.binary_dilation((R != 3) & m, e8, g); punho = bool(u.any() and v.any() and np.abs(np.median(a[u][:, :3], 0) - np.median(a[v][:, :3], 0)).max() > 40)
+        nu = None; tampa = pano if pano is not None else (R != 3) & m if punho else m if mao is None and fim in q['inteira'] else None
+        if comp and tampa is not None and (pano is not None or punho or fim in q['inteira']):
+            diz(f'desenhando o que o tecido esconde'); sai = f'{s.dir}/tmp_sai.png'; parte = 'o braço nu com a mão inteira e os cinco dedos' if fim == 'mão' else 'a perna nua com o pé inteiro'
+            ia('refaz', camada=arq, area=s.temp(ni.binary_dilation(tampa, e8, 2), 'area'), nome=q['membro'], texto=f'remova a manga e todo o tecido e mostre {parte}, na mesma posição e com o mesmo traço' + (f'. {obs}' if obs else ''), sai=sai)
+            nu = np.array(Image.open(sai).convert('RGBA')); nu[~(tampa & (a[..., 3] > 250))] = 0; ok = nu[..., 3] > 127; bom = fatia.pele(nu, s.cheia(ro))[ok].mean() if ro and ok.sum() > 60 else float(ok.sum() > 60)
+            print(f'membro nu: {int(ok.sum())} px, pele {bom:.2f}', file=sys.stderr)
+            if bom < .6 or ok.sum() < .1 * tampa.sum(): nu = None; av.append('A IA não conseguiu desenhar bem o que o tecido esconde, então deixei só o que aparece.')
+        lote = []; fora = np.zeros_like(a); todas = {1: P[0], 2: P[1], 3: P[2]}
+        def fatias(b, Q, nomes_, juntas):
+            sai_ = {}
+            for k in nomes_:
+                z = b.copy(); z[Q != k] = 0
+                for tras, frente, cen, raio in juntas:
+                    if tras == k and (Q == frente).any(): w = fatia.emenda(b, Q, tras, frente, cen, raio); f = w[..., 3] > z[..., 3]; z[f] = w[f]
+                if (z[..., 3] > 60).sum() > 60: sai_[k] = s.camada(z, nomes_[k], ver=c['ver'])
+            return sai_
+        if pano is None and not (punho or nu is not None):     # sem tecido no caminho: so repartir
+            qs = [k for k in (1, 2, 3) if ((R == k) & m).sum() > 60]
+            if len(qs) < 2: raise Falha(f'Não vi {artigo} nessa peça.' if quer and mao is None else 'essa peça já está inteira numa parte só')
+            R = s.espalha(a, R, qs); n = fatias(a, R, {k: nome(todas[k]) for k in qs}, junta); lote = [n.get(k) for k in (3, 2, 1)]
+        else:
+            capa = pano if pano is not None else (R != 3) & m; D = s.espalha(a, np.where(capa, 1, np.where(m, 2, 0)), [1, 2]); C, S = a.copy(), a.copy(); C[D != 1] = 0; S[D != 2] = 0
+            if nu is not None: f = (nu[..., 3] > 0) & (S[..., 3] == 0); S[f] = nu[f]
+            ms = S[..., 3] > 60; Q = np.where(R == 3, 1 + (fatia.eixo(m, None, corpo)[0] > .5), np.where(R > 0, R, 1)); Q = np.where(ms, Q, 0)
+            if quer:
+                z = mao
+                if nu is not None:                             # com o membro nu inteiro, a mao comeca no pulso
+                    h = fatia.pulso(ms, corpo, .5 if not junta else float(np.mean(fatia.eixo(m, None, corpo)[0][(R == 2) & ni.binary_dilation(R == 1, e8, 2)] if (R == 1).any() and (R == 2).any() else .5)))
+                    if h is not None and 60 < h.sum() < .6 * ms.sum(): z = h if mao is None else h | mao
+                if z is not None: Q[z & ms] = 3
+            Q = s.espalha(S, Q, [k for k in (1, 2, 3) if ((Q == k) & ms).sum() > 60]) if ms.any() else Q      # a borda suave vai junto com a parte mais perto
+            jp = [x for x in junta if x[1] == 2] + [x for x in junta if x[1] == 3]
+            if pano is not None:
+                tem = [k for k in (1, 2) if ((R == k) & (C[..., 3] > 60)).sum() > 60]; RC = s.espalha(C, np.where(R == 3, 2 if 2 in tem else 1, R), tem) if tem else R; w = fatias(C, RC, {k: nome('manga') + (f' {"de cima" if k == 1 else "de baixo"}' if len(tem) > 1 else '') for k in tem}, [x for x in junta if x[1] == 2]); lote = [w.get(2), w.get(1)]
+                n = fatias(S, Q, {k: nome(todas[k]) for k in (1, 2, 3)}, jp); lote += [n.get(k) for k in (3, 2, 1)]
+            else:                                              # o tecido faz parte do braco: so a mao cresce por baixo
+                RC = np.where(R == 3, 2 if (R == 2).any() else 1, R); RC = s.espalha(C, RC, [k for k in (1, 2) if (RC == k).any()]); Q[(D == 2) & (S[..., 3] > 0)] = 3; w = fatias(C, RC, {k: nome(todas[k]) for k in (1, 2)}, [x for x in junta if x[1] == 2]); n = fatias(S, Q, {3: nome(fim)}, []); lote = [w.get(2), w.get(1), n.get(3)]
+            if nu is not None and any(lote): av.append('O que o tecido escondia foi desenhado pela IA: não aparecia no desenho, então confira.')
+        lote = [x for x in lote if x]
+        if quer and not any(x['nome'].startswith(fim) for x in lote): av.append(f'Não vi {artigo} nessa peça, então não separei.')
+        if len(lote) < 2: raise Falha(' '.join(av) or 'essa peça já está inteira numa parte só')
+        if grau < 22 and P[0] in q['partes']: av.append('Está esticado, então cortei no meio. Se a dobra for em outro lugar, mova com o laço.')
+        return f"dividir {c['nome']}"[:70], s.troca(cams, c, lote), {}, ' '.join(av)
     # ---- depois do recorte
     def reparte(s, c, R, nomes_):
         """Corta a camada pelos rotulos R (0 = o resto). So reparte os pixels que ja existem: nada some, nada e inventado."""
