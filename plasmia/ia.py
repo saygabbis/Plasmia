@@ -247,6 +247,21 @@ def f_acha(d):
 def f_fundo(d):
     from PIL import ImageOps
     im = branco(ImageOps.exif_transpose(Image.open(d['img']))); a = sem_fundo(im); im.putalpha(Image.fromarray((a * 255).round().astype(np.uint8))); im.save(d['sai'], compress_level=1); return dict(parte=round(float((a > .5).mean()), 4))
+def f_encosta(d):
+    """Forma desenhada por alto -> encosta nas linhas do desenho. O miolo e o lado de fora mandam; a faixa da beira e da imagem."""
+    S = np.array(branco(Image.open(d['img']))); m = np.array(Image.open(d['area']).convert('L')) > 127
+    if d.get('so'): so = np.array(Image.open(d['so']).convert('L')) > 127; m &= so
+    if m.sum() < 60: return dict(m=_mask(m, d['sai']))
+    r = _cola(S, m, max(2, min(24, int(ni.distance_transform_edt(m).max() * .45)))); return dict(m=_mask(r & so if d.get('so') else r, d['sai']))
+def f_entende(d):
+    """Pedido escrito que as palavras nao resolveram: o leitor de texto do FLUX escolhe a acao."""
+    t = conversa('You control an editor of anime character layers. The user (Brazilian Portuguese) wrote a request. Selected layers: ' + (', '.join(d.get('camadas', [])) or 'none') + '. The user ' + ('drew' if d.get('area') else 'did not draw') + ' an area on the canvas.\nReply with ONLY a JSON list. Each item is one of: {"acao":"separar","partes":["..."]} split a layer into named parts; {"acao":"lados"} split left and right; {"acao":"faltou","parte":"..."} create a missing part; {"acao":"tirar"} remove what is in excess; {"acao":"completar","texto":"..."} draw the hidden or missing area of the layer; {"acao":"refazer","texto":"..."} redraw the layer as described. Keep every name and text in Portuguese. Use [] if it is not an edit.\n\nRequest: ' + d['texto'], 260)
+    try: j = json.loads(t[t.index('['):t.rindex(']') + 1])
+    except ValueError: j = []
+    ok = []
+    for a in j if isinstance(j, list) else []:
+        if isinstance(a, dict) and a.get('acao') in ('separar', 'lados', 'faltou', 'tirar', 'completar', 'refazer'): ok.append({k: ([str(x)[:60] for x in v[:12]] if isinstance(v, list) else str(v)[:300]) for k, v in a.items() if k in ('acao', 'partes', 'parte', 'texto')})
+    return dict(r=[a for a in ok if (a['acao'] != 'separar' or isinstance(a.get('partes'), list) and a['partes']) and (a['acao'] != 'faltou' or a.get('parte'))][:6])
 def f_etiquetas(d): return dict(t=etiquetas(Image.open(d['img'])))
 def f_completa(d):
     im = np.array(_abre(d['camada'])); ar = np.array(Image.open(d['area']).convert('L')) > 127

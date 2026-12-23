@@ -8,22 +8,25 @@ import cv2, numpy as np
 from PIL import Image, ImageChops, ImageDraw, ImageOps
 from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse
-import arruma, fatia, nomes
+import arruma, fatia, nomes, pedido
+from pedido import Falha
+from edita import Pedidos, tracos_bons
 from scipy import ndimage as ni
 AQUI = os.path.dirname(os.path.abspath(__file__)); LIMITE = 80 * 2**20
 Image.MAX_IMAGE_PIXELS = 120_000_000
 # o recorte entrega as pecas do See-through como sairam; completar, conferir, nomes e partes so se alguem pedir
-PADRAO = dict(modelo='dois', res=1024, passos=30, mechas=1, partes=False, fundo=False, lados=True, amplia=True, semente=42, transparente=False, completar=False, conferir=False, nomes=False, rascunho=False, por_baixo=25)
+PADRAO = dict(modelo='dois', res=1024, passos=30, mechas=1, partes=False, fundo=False, lados=True, amplia=True, semente=42, transparente=False, completar=False, conferir=False, nomes=False, rascunho=False, por_baixo=25, forca=2, prof=768, texto='')
 MODELOS = dict(atual='modelo atual', artigo='modelo do artigo')
-FAIXA = dict(res=(512, 2048), passos=(5, 80), mechas=(1, 40), semente=(0, 2**31 - 1), por_baixo=(5, 100))
+FAIXA = dict(res=(512, 2048), passos=(5, 80), mechas=(1, 40), semente=(0, 2**31 - 1), por_baixo=(5, 100), forca=(1, 3), prof=(512, 1024))
 
 def limpa_nome(s, reserva='camada'): return re.sub(r'[\x00-\x1f\x7f<>:"/\\|?*]+', ' ', str(s)).strip(' .')[:80] or reserva
 def ajusta(v):
     r = dict(PADRAO)
     for k in PADRAO:
         if k == 'modelo': r[k] = v[k] if (v or {}).get(k) in ('atual', 'artigo', 'dois') else PADRAO[k]
+        elif k == 'texto': r[k] = str((v or {}).get(k) or '')[:1000]
         elif k in (v or {}): r[k] = bool(v[k]) if isinstance(PADRAO[k], bool) else int(max(FAIXA[k][0], min(FAIXA[k][1], int(v[k]))))
-    r['res'] = r['res'] // 64 * 64; return r
+    r['res'] = r['res'] // 64 * 64; r['prof'] = r['prof'] // 64 * 64; return r
 NOMES = {'front hair': 'cabelo da frente', 'back hair': 'cabelo de trás', 'hair': 'cabelo', 'headwear': 'chapéu ou enfeite', 'face': 'rosto', 'head': 'cabeça', 'irides': 'íris', 'eyebrow': 'sobrancelha', 'eyewhite': 'branco do olho',
     'eyelash': 'cílios', 'eyewear': 'óculos', 'ears': 'orelha', 'earwear': 'brinco ou fone', 'nose': 'nariz', 'mouth': 'boca', 'neck': 'pescoço', 'neckwear': 'gola ou laço', 'topwear': 'roupa de cima', 'handwear': 'braço e mão',
     'bottomwear': 'roupa de baixo', 'legwear': 'perna', 'footwear': 'pé', 'tail': 'rabo', 'wings': 'asa', 'objects': 'objeto', 'extra': 'pedaço solto', 'eyes': 'olhos',
@@ -33,13 +36,12 @@ def portugues(n):
     m = re.fullmatch(r'([a-z ]+?)(_mecha-\d+)?(-[lr])?(-\d+)?(_mecha-\d+)?', n)
     if not m or m[1] not in NOMES: return n
     return NOMES[m[1]] + ({'-r': ' esquerda', '-l': ' direita'}.get(m[3], '')) + (' ' + m[4][1:] if m[4] else '') + ((m[2] or m[5] or '').replace('_mecha-', ' mecha '))
-class Falha(ValueError): pass
 def marcas_boas(l):
     r = []
     for g in l[:24]:
         c = str(g['cor']); 
         if not re.fullmatch(r'#[0-9a-fA-F]{6}', c): raise ValueError
-        r.append(dict(cor=c, nome=limpa_nome(g.get('nome') or 'objeto', 'objeto'), pts=[[max(0., min(1., float(x))), max(0., min(1., float(y))), int(bool(l))] for x, y, l in g['pts'][:60]]))
+        r.append(dict(cor=c, nome=limpa_nome(g.get('nome') or 'objeto', 'objeto'), pts=[[max(0., min(1., float(x))), max(0., min(1., float(y))), int(bool(l))] for x, y, l in g['pts'][:60]], tr=tracos_bons(g.get('tr'))))
     return r
 
 class Ajudante:
@@ -57,9 +59,9 @@ class Ajudante:
             l = s.p.stdout.readline()
             if not l: s.p = None; raise Falha('a IA parou no meio; tente de novo')
             if l.startswith('@@'): return json.loads(l[2:])
-IA = ('fatiar', 'partes', 'marcas_vira', 'contorno', 'achar', 'completar', 'refazer_parte', 'expandir')
+IA = ('fatiar', 'partes', 'marcas_vira', 'contorno', 'achar', 'completar', 'refazer_parte', 'expandir', 'pedir')
 
-class Aba:
+class Aba(Pedidos):
     CABELO_ = ('franja', 'mecha', 'ahoge', 'drill', 'maria', 'trança', 'coque', 'argola', 'rabo de cavalo')
     def __init__(s, raiz, id=None):
         s.ped = None; s.id = id or secrets.token_hex(6); s.dir = f'{raiz}/{s.id}'; s.t = threading.RLock()
@@ -74,14 +76,16 @@ class Aba:
     def v(s): return s.m['vers'][s.m['pos']] if s.m['pos'] >= 0 else None
     def resumo(s): return {k: s.m[k] for k in ('id', 'nome', 'sit', 'k', 'etapa', 'msg', 'rev')} | {k: s.m.get(k) for k in ('tarefa', 'recado')}
     def tudo(s):
-        m = {k: x for k, x in s.m.items() if k != 'vers'}; m.update(versao=s.v, desfaz=s.m['vers'][s.m['pos']]['acao'] if s.m['pos'] > 0 else '', refaz=s.m['vers'][s.m['pos'] + 1]['acao'] if s.m['pos'] + 1 < len(s.m['vers']) else ''); return m
+        m = {k: x for k, x in s.m.items() if k != 'vers'}; m.update(versao=s.v, desfaz=s.m['vers'][s.m['pos']]['acao'] if s.m['pos'] > 0 else '', refaz=s.m['vers'][s.m['pos'] + 1]['acao'] if s.m['pos'] + 1 < len(s.m['vers']) else ''); m['antes'] = len(s.m.get('antes', []))
+        if not s.v and m['antes']: m['desfaz'] = 'expandir'
+        return m
     def guarda(s, im, comp=1):
         n = secrets.token_hex(8) + '.png'; im.save(f'{s.dir}/img/{n}', compress_level=comp); return n
     def nova(s, acao, camadas, **mais):
         pr = {c['id']: c['presa'] for c in (s.v or {}).get('camadas', []) if c.get('presa')}; ids = {c['id'] for c in camadas}
         for c in camadas:
             if c['id'] in pr and pr[c['id']] in ids: c.setdefault('presa', pr[c['id']])
-        b = s.v or {}; v = dict(W=b.get('W'), H=b.get('H'), original=b.get('original')); v.update(mais); v.update(acao=acao, camadas=camadas, ped=s.ped)
+        b = s.v or {}; v = dict(W=b.get('W'), H=b.get('H'), original=b.get('original')); v.update({'entrada': b['entrada']} if b.get('entrada') else {}); v.update(mais); v.update(acao=acao, camadas=camadas, ped=s.ped)
         s.m['vers'] = s.m['vers'][:s.m['pos'] + 1] + [v]; s.m['vers'] = s.m['vers'][-150:]; s.m['pos'] = len(s.m['vers']) - 1; s.grava()
     # ---- pixels
     def cheia(s, c):
@@ -115,8 +119,12 @@ class Aba:
             if tipo in ('desfazer', 'refazer'):
                 if s.m.get('tarefa'): raise Falha('espere terminar: ' + s.m['tarefa'])
                 p = s.m['pos'] + (1 if tipo == 'refazer' else -1)
+                if tipo == 'desfazer' and not s.v and s.m.get('antes'):      # expandir antes do recorte
+                    a = s.m['antes'].pop(); e, c, W, H = a.pop('desl'); W2, H2 = s.m['tam']; s.m.update(a); s.move_marcas(-e, -c, W2, H2, W, H); s.grava(); return ''
                 if not 0 <= p < len(s.m['vers']): raise Falha('não tem mais o que ' + tipo)
-                s.m['pos'] = p; s.grava(); return ''
+                x, y = s.v, s.m['vers'][p]; k = y if tipo == 'refazer' else x; s.m['pos'] = p
+                if k.get('desl'): e, c, W, H = k['desl']; W2, H2 = k['W'], k['H']; s.move_marcas(*((e, c, W, H, W2, H2) if tipo == 'refazer' else (-e, -c, W2, H2, W, H)))
+                s.grava(); return ''
             if tipo == 'marcas': s.m['marcas'] = marcas_boas(d['marcas']); s.grava(); return ''
             if s.m.get('tarefa') and tipo not in ('ver', 'ajustes', 'nome_aba'): raise Falha('espere terminar: ' + s.m['tarefa'])
             s.ped = {k: x for k, x in d.items() if k != 'laco'}
@@ -439,14 +447,14 @@ class Aba:
             if (np.abs(np.array(s.monta(q)).astype(int) - antes).max(2) > 40).sum() > max(12, .06 * (s.cheia(c)[..., 3] > 100).sum()): continue        # mudou o desenho: fica como o modelo deu
             cams = q
         return cams
-    def criar(s, ia, cams, m, nome, completar=True, atras=None):
+    def criar(s, ia, cams, m, nome, completar=True, atras=None, pronta=None):
         """Mascara vira camada: tira o objeto de quem o mostrava, preenche o buraco de baixo e completa a parte escondida."""
         if m.sum() < 30: raise Falha(f'não achei nada pra “{nome}” aí')
         S = s.tela(); t = s.topo(cams); k = np.bincount(t[m & (t >= 0)], minlength=len(cams)) if (m & (t >= 0)).any() else np.zeros(len(cams), int)
         for i in np.argsort(-k)[:3]:                           # ja existe quase igual: so da o nome
-            if k[i] and (q := s.cheia(cams[i])[..., 3] > 127).sum() and (q & m).sum() / (q | m).sum() > .82:
+            if pronta is None and k[i] and (q := s.cheia(cams[i])[..., 3] > 127).sum() and (q & m).sum() / (q | m).sum() > .82:
                 cams[i] = dict(cams[i], nome=limpa_nome(nome)); return cams, cams[i]['id'], True
-        sf = ni.gaussian_filter(m.astype(np.float32), .8); al = np.where(ni.binary_erosion(m, np.ones((3, 3)), 1), 1, np.clip(sf * 1.15, 0, 1)); nova = s.camada(np.dstack([S, (al * 255).astype(np.uint8)]), nome)
+        sf = ni.gaussian_filter(m.astype(np.float32), .8); al = np.where(ni.binary_erosion(m, np.ones((3, 3)), 1), 1, np.clip(sf * 1.15, 0, 1)); nova = pronta or s.camada(np.dstack([S, (al * 255).astype(np.uint8)]), nome)
         donos = [i for i in range(len(cams)) if k[i] > .03 * m.sum()]; pos = min(donos) if donos else 0; larga = ni.binary_dilation(m, np.ones((3, 3)), 2); trocas = {}
         for i in donos:                                        # quem mostrava o objeto perde esses pixels e e refeito por baixo
             a = s.cheia(cams[i]); z = larga & (a[..., 3] > 0); a[z] = 0
@@ -459,19 +467,26 @@ class Aba:
         r = [trocas.get(i, c) for i, c in enumerate(cams)]; p = sum(x is not None for x in r[:pos]); r = [x for x in r if x is not None]
         if atras: p = next((j + 1 for j, x in enumerate(r) if x['id'] == atras), p)
         r.insert(p, nova)
-        if completar and ia and p: r[p] = s.completar(ia, r, nova, atras={atras} if atras else None)
+        if completar and ia and p and pronta is None: r[p] = s.completar(ia, r, nova, atras={atras} if atras else None)
         return r, nova['id'], False
     def pontos(s, ia, g, outros=()):
-        W, H = s.v['W'], s.v['H']; p = [(x * W, y * H, 1 if l else 0) for x, y, l in g['pts']]; p += [(x * W, y * H, 0) for o in outros for x, y, l in o['pts'] if l][:8]
-        if not any(l for *_, l in p): raise Falha(f"“{g['nome']}” não tem nenhum ponto")
-        sai = f'{s.dir}/tmp_m.png'; ia('contorno', img=f"{s.dir}/img/{s.v['original']}", pts=[q[:2] for q in p], labs=[q[2] for q in p], sai=sai); return np.array(Image.open(sai).convert('L')) > 127
+        m = s.regiao(ia, g, outros, f"{s.dir}/img/{s.v['original']}", s.v['W'], s.v['H'])
+        if not m.any(): raise Falha(f"“{g['nome']}” não tem nenhum ponto nem desenho")
+        return m
+    def refaz(s, ia, cams, c, tx, z, semente=0):
+        a = s.cheia(c); m = a[..., 3] > 60; z = ni.binary_dilation(m, np.ones((3, 3)), int(max(4, s.alcance(m, 6)))) if z is None else z; sai = f'{s.dir}/tmp_sai.png'
+        ia('refaz', camada=s.temp(a, 'cam'), area=s.temp(z, 'area'), nome=nomes.base(c['nome']), texto=tx, ref=f"{s.dir}/img/{s.v['original']}", semente=semente, sai=sai); r = s.camada(np.array(Image.open(sai).convert('RGBA')), c['nome'], id=c['id'], ver=c['ver'])
+        if not r: raise Falha('a IA devolveu vazio; tente explicar de outro jeito')
+        return [r if x['id'] == c['id'] else x for x in cams]
     def com_ia(s, ia, d, diz):
         """Roda uma edicao demorada e devolve (acao, camadas, mais, recado). diz(texto) atualiza o andamento."""
+        if d['op'] == 'expandir' and not s.v: s.expande_entrada(ia, d, diz); return 'expandir', None, {}, 'Imagem expandida. Agora é só recortar.'
         cams = [dict(c) for c in s.v['camadas']]; por = {c['id']: c for c in cams}; tipo = d['op']; comp = bool(d.get('completar', True)); mais = {}
         for i in [*d.get('ids', []), *([d['id']] if d.get('id') else []), *([d['atras']] if d.get('atras') else [])]:
             if i not in por: raise Falha('essa camada não existe mais')
+        if tipo == 'pedir': ac, r, rec = s.pedir(ia, cams, d, diz); return ac, r, mais, rec
         if tipo == 'marcas_vira':
-            gs = [g for g in s.m.get('marcas', []) if any(p[2] for p in g['pts'])]; fez = []; falhou = []
+            gs = [g for g in s.m.get('marcas', []) if g.get('tr') or any(p[2] for p in g['pts'])]; fez = []; falhou = []
             if not gs: raise Falha('marque pelo menos um ponto na imagem')
             for g in gs:
                 diz(f"separando “{g['nome']}”")
@@ -503,17 +518,9 @@ class Aba:
         if tipo == 'refazer_parte':
             c = por[d['id']]; tx = str(d['texto']).strip()[:400]
             if not tx: raise Falha('escreva o que mudar')
-            a = s.cheia(c); m = a[..., 3] > 60; z = s.poligono(d['laco']) if d.get('laco') else ni.binary_dilation(m, np.ones((3, 3)), int(max(4, s.alcance(m, 6)))); diz(f"refazendo “{c['nome']}”"); sai = f'{s.dir}/tmp_sai.png'
-            ia('refaz', camada=s.temp(a, 'cam'), area=s.temp(z, 'area'), nome=nomes.base(c['nome']), texto=tx, ref=f"{s.dir}/img/{s.v['original']}", semente=int(d.get('semente', 0)), sai=sai); r = s.camada(np.array(Image.open(sai).convert('RGBA')), c['nome'], id=c['id'], ver=c['ver'])
-            if not r: raise Falha('a IA devolveu vazio; tente explicar de outro jeito')
-            return f"refazer {c['nome']}"[:70], [r if x['id'] == c['id'] else x for x in cams], mais, ''
+            diz(f"refazendo “{c['nome']}”"); return f"refazer {c['nome']}"[:70], s.refaz(ia, cams, c, tx, s.poligono(d['laco']) if d.get('laco') else None, int(d.get('semente', 0))), mais, ''
         if tipo == 'expandir':
-            W, H = s.v['W'], s.v['H']; e, cma, di, b = (int(max(0, min(100, float(d.get(k, 0)))) / 100 * (W if k in 'ed' else H)) for k in ('e', 'c', 'd', 'b')); W2, H2 = W + e + di, H + cma + b
-            if W2 == W and H2 == H: raise Falha('escolha pelo menos um lado')
-            if W2 * H2 > 30e6: raise Falha('ficaria grande demais')
-            diz('expandindo a imagem'); S = s.tela(); N = np.pad(S, ((cma, b), (e, di), (0, 0)), mode='edge'); m = np.ones((H2, W2), bool); m[cma + 4 * (cma > 0):cma + H - 4 * (b > 0), e + 4 * (e > 0):e + W - 4 * (di > 0)] = False; sai = f'{s.dir}/tmp_sai.png'
-            ia('pinta', img=s.temp(N, 'cam'), area=s.temp(m, 'area'), sai=sai, **(dict(texto=d['texto']) if d.get('texto') else dict(en='Extend this anime illustration beyond its borders. Continue the character, hair, clothes, line art, colors, shading and the same background seamlessly.')))
-            R = np.array(Image.open(sai).convert('RGB')); mais = dict(W=W2, H=H2, original=s.guarda(Image.fromarray(R))); velho = s.m['vers'][s.m['pos']]; toca = []
+            W, H = s.v['W'], s.v['H']; R, (e, cma), m = s.estica(ia, s.tela(), d, diz); H2, W2 = m.shape; di, b = W2 - W - e, H2 - H - cma; n = s.guarda(Image.fromarray(R)); mais = dict(W=W2, H=H2, original=n, entrada=n); velho = s.m['vers'][s.m['pos']]; toca = []
             for c in cams:
                 if (e and c['x'] <= 2) or (cma and c['y'] <= 2) or (di and c['x'] + c['w'] >= W - 2) or (b and c['y'] + c['h'] >= H - 2): toca.append(c['id'])
                 c['x'] += e; c['y'] += cma
@@ -531,7 +538,7 @@ class Aba:
                     k = notas == i
                     if k.sum() > 20: a = s.cheia(cams[i]); f = np.clip(ni.gaussian_filter(k.astype(np.float32), .7) * 1.2, 0, 1); a[k, :3] = R[k]; a[..., 3] = np.maximum(a[..., 3], np.where(k, f * 255, 0)); cams[i] = s.camada(a, cams[i]['nome'], id=cams[i]['id'], ver=cams[i]['ver'])
             finally: s.m['vers'].pop(s.m['pos']); s.m['pos'] -= 1
-            return 'expandir', cams, mais, ''
+            s.move_marcas(e, cma, W, H, W2, H2); return 'expandir', cams, dict(mais, desl=[e, cma, W, H]), ''
         raise Falha('edição desconhecida')
     def fatiar(s, ia, cams, c, partes, obs, comp, diz):
         """Divide uma peca em partes com nome, seguindo a observacao. O que se ve nunca muda; a IA so desenha o que uma parte tampa da outra."""
@@ -1110,7 +1117,7 @@ class Aba:
         with zipfile.ZipFile(b, 'w', zipfile.ZIP_STORED) as z:
             if projeto:
                 m = {k: s.m[k] for k in ('nome', 'ajustes', 'tem_alfa', 'vers', 'pos', 'entrada')} | {k: s.m.get(k, []) for k in ('marcas', 'erros')}; z.writestr('projeto.json', json.dumps(dict(plasmia=1, **m), ensure_ascii=False))
-                usados = {c['arq'] for v in s.m['vers'] for c in v['camadas']} | {v['original'] for v in s.m['vers']} | {s.m['entrada']}
+                usados = {c['arq'] for v in s.m['vers'] for c in v['camadas']} | {v['original'] for v in s.m['vers']} | {v.get('entrada') for v in s.m['vers']} | {s.m['entrada']}
                 for n in sorted(usados - {None, ''}): z.write(f'{s.dir}/img/{n}', 'img/' + n)
             else:
                 z.writestr(s.m['nome'] + '.psd', s.psd())
@@ -1119,7 +1126,7 @@ class Aba:
 
 class Plasmia:
     def __init__(s, raiz, cmd, env=None, motores=1, ajuda=None, env_ajuda=None, guarda=None):
-        s.ia = Aba.ia = Ajudante(ajuda, env_ajuda, raiz + '/../ia.log') if ajuda else None; s.guarda = guarda; s.raiz = raiz; os.makedirs(raiz, exist_ok=True); s.cmd = cmd; s.env = env; s.uso = time.time(); s.placa = ''; s.abas = {}; s.fila = []; s.avisos = []; s.atual = {}; s.c = threading.Condition(threading.RLock()); s.fim = False
+        s.ia = Aba.ia = Ajudante(ajuda, env_ajuda, raiz + '/../ia.log') if ajuda else None; s.guarda = guarda; s.raiz = raiz; os.makedirs(raiz, exist_ok=True); s.cmd = cmd; s.env = env; s.uso = time.time(); s.placa = ''; s.abas = {}; s.fila = []; s.extras = []; Aba.motor = s.pede if motores else None; s.avisos = []; s.atual = {}; s.c = threading.Condition(threading.RLock()); s.fim = False
         for i in os.listdir(raiz):
             try: s.abas[i] = Aba(raiz, i)
             except Exception as e: print('aba ilegivel', i, e, file=sys.stderr)
@@ -1139,7 +1146,7 @@ class Plasmia:
         for a in list(s.abas.values()):
             if visto.get(a.id) == a.m['rev'] or not a.v or a.m.get('tarefa') or a.id in s.atual: continue
             d = f'{s.guarda}/{a.id}'; os.makedirs(d + '/img', exist_ok=True)
-            with a.t: rev = a.m['rev']; txt = json.dumps(a.m, ensure_ascii=False); usa = {c['arq'] for v in a.m['vers'] for c in v['camadas']} | {v['original'] for v in a.m['vers']} | {a.m['entrada']}
+            with a.t: rev = a.m['rev']; txt = json.dumps(a.m, ensure_ascii=False); usa = {c['arq'] for v in a.m['vers'] for c in v['camadas']} | {v['original'] for v in a.m['vers']} | {a.m['entrada']} | {v['entrada'] for v in a.m['vers'] if v.get('entrada')}
             for n in usa - set(os.listdir(d + '/img')) - {''}: shutil.copyfile(f'{a.dir}/img/{n}', f'{d}/img/{n}')
             open(d + '/aba.json', 'w', encoding='utf-8').write(txt); visto[a.id] = rev
     # ---- edicoes com IA
@@ -1149,13 +1156,13 @@ class Plasmia:
         with a.t:
             if a.m.get('tarefa'): raise Falha('espere terminar: ' + a.m['tarefa'])
             if a.id in s.atual or a in s.fila: raise Falha('espere o recorte terminar')
-            if not a.v: raise Falha('essa aba ainda não tem camadas')
+            if not a.v and d['op'] != 'expandir': raise Falha('essa aba ainda não tem camadas')
             if d.get('pos') is not None and d['pos'] != a.m['pos']: raise Falha('a aba mudou enquanto isso; tente de novo')
             a.m['tarefa'] = 'começando'; a.grava()
         def roda():
             rec = dict(n=secrets.token_hex(4), t='', ruim=False)
             def diz(x): a.m['tarefa'] = x; a.m['rev'] += 1; s.uso = time.time()
-            try: ac, cs, mais, rec['t'] = a.com_ia(s.ia, d, diz); a.ped = {k: x for k, x in d.items() if k != 'laco'}; a.nova(ac, cs, **mais)
+            try: ac, cs, mais, rec['t'] = a.com_ia(s.ia, d, diz); a.ped = {k: x for k, x in d.items() if k != 'laco'}; a.nova(ac, cs, **mais) if cs is not None else None
             except Falha as e: rec.update(t=str(e)[:300], ruim=True)
             except Exception as e: import traceback; traceback.print_exc(); rec.update(t=f'deu erro: {e}'[:300], ruim=True)
             a.m.update(tarefa='', recado=rec); a.grava() if a.id in s.abas else None; s.uso = time.time(); s.limpa_tmp(a)
@@ -1171,15 +1178,37 @@ class Plasmia:
             l = p.stdout.readline()
             if not l: raise RuntimeError('o motor parou no meio')
             if l.startswith('@@'): return json.loads(l[2:])
+    def pede(s, req, diz):
+        """Um pedido curto ao motor (uma peca so), de dentro de uma edicao. Passa na frente da fila; espera o recorte que ja esta rodando."""
+        x = dict(req=req, diz=diz, ev=threading.Event(), r=None); diz('esperando a placa')
+        with s.c: s.extras.append(x); s.c.notify_all()
+        while not x['ev'].wait(1):
+            if s.fim: raise Falha('o Plasmia está desligando')
+        if 'erro' in x['r']: raise Falha('o modelo deu erro: ' + x['r']['erro'][:200])
+        return x['r']
+    def atende(s, p, x):
+        try:
+            p.stdin.write(json.dumps(x['req']) + '\n'); p.stdin.flush()
+            while True:
+                r = s.le(p); s.uso = time.time()
+                if 'k' in r: x['diz'](f"{r['etapa']} ({round(r['k'] * 100)}%)"); continue
+                x['r'] = r; break
+        except Exception as e: x['r'] = dict(erro=str(e)); p.kill() if p.poll() is None else None
+        finally: x['ev'].set()
     def trabalha(s, k):
         p = None
         while not s.fim:
             try:
                 if p is None or p.poll() is not None: p = s.liga(k)
             except Exception as e:
-                s.placa = 'motor não ligou'; print('motor', e, file=sys.stderr); time.sleep(10); continue
+                s.placa = 'motor não ligou'; print('motor', e, file=sys.stderr)
+                while s.extras: x = s.extras.pop(); x['r'] = dict(erro='o motor não ligou'); x['ev'].set()
+                time.sleep(10); continue
             with s.c:
-                if not s.fila: s.c.wait(2)
+                if not s.fila and not s.extras: s.c.wait(2)
+                x = s.extras.pop(0) if s.extras else None
+            if x: s.atende(p, x); continue
+            with s.c:
                 if not s.fila: continue
                 a = s.fila.pop(0); para = f'{s.dir_tmp()}/{a.id}.para'; s.atual[a.id] = para
                 if os.path.exists(para): os.remove(para)
@@ -1189,9 +1218,15 @@ class Plasmia:
                 rec = None
                 if s.ia and a.m['ajustes']['fundo'] and not a.m['ajustes']['transparente']:
                     a.m.update(etapa='tirando o fundo', k=.01)
-                    try: s.ia('fundo', img=f"{a.dir}/img/{a.m['entrada']}", sai=sai + '_fundo.png'); rec = sai + '_fundo.png'
+                    try: s.ia('fundo', img=f"{a.dir}/img/{a.fonte()}", sai=sai + '_fundo.png'); rec = sai + '_fundo.png'
                     except Exception as e: print('fundo', repr(e)[:300], file=sys.stderr)      # sem ela, o See-through separa como sempre
-                p.stdin.write(json.dumps(dict(img=f"{a.dir}/img/{a.m['entrada']}", recorte=rec, saida=sai, para=para, **a.m['ajustes'])) + '\n'); p.stdin.flush()
+                a.ins, a.ins_av, gs = [], [], []
+                if a.m['ajustes']['texto'] or any(g.get('tr') or any(q[2] for q in g['pts']) for g in a.m.get('marcas', [])):
+                    def le_marcas(x): a.m.update(etapa=x, k=.01); s.uso = time.time()
+                    try: a.ins, a.ins_av = a.instrucoes(s.ia, le_marcas)
+                    except Exception as e: import traceback; traceback.print_exc(); a.ins_av = ['não consegui usar as marcas nesse recorte']
+                    gs = [(t, m) for t, m in ((t, a.temp(m, f'g{i}')) for i, (_, t, m) in enumerate(a.ins) if t) if t != 'eyes']
+                p.stdin.write(json.dumps(dict(guias=gs, img=f"{a.dir}/img/{a.fonte()}", recorte=rec, saida=sai, para=para, **a.m['ajustes'])) + '\n'); p.stdin.flush()
                 while True:
                     r = s.le(p); s.uso = time.time()
                     if 'k' in r: a.m.update(k=r['k'], etapa=r['etapa']); continue
@@ -1204,6 +1239,7 @@ class Plasmia:
                 a.m.update(sit='pronta' if a.v else 'erro', msg=f'Deu erro no recorte: {e}'[:300])
                 if p.poll() is None and isinstance(e, (OSError, RuntimeError, json.JSONDecodeError)): p.kill()
             with s.c: s.atual.pop(a.id, None); a.m.update(k=0, etapa=''); a.grava() if a.id in s.abas else None
+            s.limpa_tmp(a)
             shutil.rmtree(sai, ignore_errors=True)
             if os.path.exists(sai + '_fundo.png'): os.remove(sai + '_fundo.png')
         if p: p.kill()
@@ -1214,20 +1250,21 @@ class Plasmia:
         for k, m in enumerate(ms or ['']):
             b = a
             if k:
-                b = s.abas.get(a.m.get('par'))
+                b = s.abas.get(a.m.get('par')); f = a.fonte()
+                if b is not None and not os.path.exists(f'{b.dir}/img/{f}'): shutil.copy(f'{a.dir}/img/{f}', f'{b.dir}/img/{f}')
                 if b is None or b is a or b.id in s.atual or b in s.fila or b.m.get('tarefa'):
-                    b = Aba(s.raiz); os.makedirs(b.dir + '/img', exist_ok=True); shutil.copy(f"{a.dir}/img/{a.m['entrada']}", f"{b.dir}/img/{a.m['entrada']}")
-                    b.m.update(nome=limpa_nome(f"{a.m['nome']} ({MODELOS[m]})"), entrada=a.m['entrada'], tem_alfa=a.m.get('tem_alfa'), tam=a.m.get('tam'), criada=a.m['criada'] + 1e-3); a.m['par'] = b.id
-                b.m['ajustes'] = dict(a.m['ajustes'], modelo=m)
-            with b.t: ns.append(s.recebe(b, f'{sai}/{m}' if m else sai)); b.m['modelo'] = m
+                    b = Aba(s.raiz); os.makedirs(b.dir + '/img', exist_ok=True); shutil.copy(f"{a.dir}/img/{a.fonte()}", f"{b.dir}/img/{a.fonte()}")
+                    b.m.update(nome=limpa_nome(f"{a.m['nome']} ({MODELOS[m]})"), entrada=a.fonte(), tem_alfa=a.m.get('tem_alfa'), tam=a.m.get('tam'), criada=a.m['criada'] + 1e-3); a.m['par'] = b.id
+                b.m['ajustes'] = dict(a.m['ajustes'], modelo=m); b.m['marcas'] = json.loads(json.dumps(a.m.get('marcas', []))); b.ins, b.ins_av = getattr(a, 'ins', []), []
+            with b.t: ns.append(s.recebe(b, f'{sai}/{m}' if m else sai, a.fonte())); b.m['modelo'] = m
             if k: b.m.update(sit='pronta', msg=f'{ns[-1]} camadas do {MODELOS[m]}.'); b.grava(); s.abas[b.id] = b
         return ' + '.join(map(str, ns))
-    def recebe(s, a, sai):
+    def recebe(s, a, sai, fonte=None):
         j = json.load(open(sai + '/camadas.json', encoding='utf-8')); cs = []
         for c in j['camadas']:
             im = Image.open(f"{sai}/{c['arq']}"); cs.append(dict(id=secrets.token_hex(5), nome=limpa_nome(portugues(c['nome'])), ver=True, arq=a.guarda(im), x=c['x'], y=c['y'], w=im.width, h=im.height))
         aj = a.m['ajustes']; a.ped = dict(op='recortar', ajustes=aj); av = s.avisos = []
-        a.nova('rascunho' if aj['rascunho'] else 'recortar', cs, W=j['W'], H=j['H'], original=a.guarda(Image.open(sai + '/original.png')))
+        a.nova('rascunho' if aj['rascunho'] else 'recortar', cs, W=j['W'], H=j['H'], original=a.guarda(Image.open(sai + '/original.png')), entrada=fonte or a.fonte())
         def diz(x): a.m.update(etapa=x, k=max(.9, a.m['k'] if a.m['k'] < 1 else .9))
         def etapa(nome, f):                                    # cada etapa vira uma versao; se uma falhar, o recorte continua valendo
             try: a.nova(nome, f([dict(c) for c in a.v['camadas']]))
@@ -1248,15 +1285,16 @@ class Plasmia:
             a.m['etapa'] = 'separando as mechas'
             try: a.mechas([dict(c) for c in cs], {c['id'] for c in cs if c['nome'].startswith('cabelo')}, a.m['ajustes']['mechas'])
             except Exception as e: print('mechas', e, file=sys.stderr)
+        if getattr(a, 'ins', None):                            # o que foi marcado ou escrito: o modelo ja foi guiado, falta dar o nome e repartir
+            def marcas(cs): r, x = a.aplica(s.ia, cs, a.ins, diz); av.extend(x); return r
+            etapa('aplicar as marcas', marcas)
+        av.extend(getattr(a, 'ins_av', [])); a.ins, a.ins_av = [], []
         if s.ia:
             if aj['conferir']:
                 def conf(cs): r, x = a.confere(s.ia, cs, diz); av.extend(x); return r
                 n = len(a.m['vers']); etapa('conferir membros', conf)
             if aj['nomes']: diz('dando nome às camadas'); etapa('dar nomes', lambda cs: a.nomear(s.ia, cs))
             if aj['partes']: diz('separando o cabelo'); etapa('separar o cabelo em partes', lambda cs: a.partes(s.ia, cs, diz))
-            if any(any(p[2] for p in g['pts']) for g in a.m.get('marcas', [])):
-                def marcas(cs): ac, r, _, x = a.com_ia(s.ia, dict(op='marcas_vira'), diz); av.append(x) if x else None; return r
-                etapa('separar o que foi marcado', marcas)
             if aj['completar']:
                 etapa('completar por baixo', lambda cs: a.costura(s.por_baixo(a, cs, diz)))
                 if any(nomes.base(c['nome']).startswith(a.COM_FORRO) for c in a.v['camadas']): etapa('fazer a parte de dentro do chapéu', lambda cs: a.forro(s.ia, cs, diz))
@@ -1356,7 +1394,7 @@ class Plasmia:
                     for c in v['camadas']:
                         if c['arq'] not in bons or not re.fullmatch(r'[0-9a-f]{10}', c['id']): raise KeyError
                         cs.append(dict(id=c['id'], nome=limpa_nome(c['nome']), ver=bool(c['ver']), arq=c['arq'], x=num(c['x']), y=num(c['y']), w=num(c['w']), h=num(c['h']), **(dict(presa=c['presa']) if re.fullmatch(r'[0-9a-f]{10}', str(c.get('presa', ''))) else {})))
-                    vs.append(dict(W=num(v['W'], 8192), H=num(v['H'], 8192), original=v['original'], acao=str(v['acao'])[:80], camadas=cs))
+                    vs.append(dict(W=num(v['W'], 8192), H=num(v['H'], 8192), original=v['original'], acao=str(v['acao'])[:80], camadas=cs, **(dict(entrada=v['entrada']) if v.get('entrada') in bons else {}), **(dict(desl=[num(x) for x in v['desl'][:4]]) if len(v.get('desl') or []) == 4 else {})))
                 if j['entrada'] not in bons: raise KeyError
                 a.m.update(nome=limpa_nome(j['nome'], 'projeto'), ajustes=ajusta(j['ajustes']), tem_alfa=bool(j['tem_alfa']), entrada=j['entrada'], vers=vs, pos=max(-1 if not vs else 0, min(len(vs) - 1, int(j['pos']))), sit='pronta' if vs else 'nova', marcas=marcas_boas(j.get('marcas', []))); a.grava(); s.abas[a.id] = a; return a
         except Exception as e:

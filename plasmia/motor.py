@@ -7,7 +7,7 @@ import numpy as np, torch
 from PIL import Image, ImageOps
 from utils import inference_utils as iu
 from utils.torch_utils import seed_everything
-import arruma
+import arruma, guia
 LD, LD1, MG = 'layerdifforg/seethroughv0.0.2_layerdiff3d', 'layerdifforg/seethroughv0.0.1_layerdiff3d', '24yearsold/seethroughv0.0.1_marigold'
 fala = lambda **k: sai.write('@@' + json.dumps(k, ensure_ascii=False) + '\n')
 esr = None
@@ -30,7 +30,7 @@ def vigia(cls):
         if not getattr(self, '_vigiado', False): self.unet.register_forward_pre_hook(Etapa.passo); self._vigiado = True
         return orig(self, *a, **k)
     cls.__call__ = chama
-vigia(iu.KDiffusionStableDiffusionXLPipeline); vigia(iu.MarigoldDepthPipeline)
+guia.liga(iu.KDiffusionStableDiffusionXLPipeline, iu); vigia(iu.KDiffusionStableDiffusionXLPipeline); vigia(iu.MarigoldDepthPipeline)
 
 def ampliar(im, lado=2400):
     """Real-ESRGAN x4plus anime 6B, em azulejos com borda."""
@@ -66,8 +66,9 @@ def separa(modelo, *a, **k):
         if iu.layerdiff_pipeline is not None: redes[modelo] = iu.layerdiff_pipeline
 
 MODELOS = {'atual': LD, 'artigo': LD1}                        # v0.0.2, o mais novo, e v0.0.1, o do artigo
-def faz(img, saida, modelo='dois', res=1024, passos=30, lados=True, amplia=True, semente=42, transparente=False, rascunho=False, para=None, recorte=None, **_):
-    """Roda um dos modelos do See-through, ou os dois, e entrega as pecas como eles fizeram. Nada e misturado, retocado nem completado."""
+def faz(img, saida, modelo='dois', res=1024, passos=30, lados=True, amplia=True, semente=42, transparente=False, rascunho=False, para=None, recorte=None, prof=768, guias=(), forca=2, **_):
+    """Roda um dos modelos do See-through, ou os dois, e entrega as pecas como eles fizeram. Nada e misturado, retocado nem completado.
+    guias = [(peca, mascara)] do que a pessoa marcou: entra na propria geracao."""
     t = time.time(); D = saida + '_bruto'; shutil.rmtree(D, ignore_errors=True); shutil.rmtree(saida, ignore_errors=True); os.makedirs(D); os.makedirs(saida)
     Etapa.para = para; torch.cuda.reset_peak_memory_stats(); avisos = []; usou = 0; feitos = []
     if rascunho: passos = 12
@@ -84,15 +85,44 @@ def faz(img, saida, modelo='dois', res=1024, passos=30, lados=True, amplia=True,
         for k, m in enumerate(quais):
             d = f'{D}/{m}'; os.makedirs(d); ent = d + '/x.png'; im.save(ent); v = lambda f: .04 + .96 * (k + f) / len(quais); q = f' ({k + 1} de {len(quais)})' if len(quais) > 1 else ''
             try:
-                seed_everything(semente); Etapa.vai(f'separando com o {dizer[m]}{q}', v(0), v(.85), passos * (2 if m == 'atual' else 1)); separa(MODELOS[m], ent, save_dir=d, seed=semente, resolution=res, num_inference_steps=passos); usou += Etapa.n
-                Etapa.vai('calculando a profundidade' + q, v(.85), v(.96), 4); iu.apply_marigold(ent, MG, save_dir=d, seed=semente)
+                guia.Guia.agora = instrui(guias, im.size, forca); seed_everything(semente); Etapa.vai(f'separando com o {dizer[m]}{q}', v(0), v(.85), passos * (2 if m == 'atual' else 1)); separa(MODELOS[m], ent, save_dir=d, seed=semente, resolution=res, num_inference_steps=passos); usou += Etapa.n; guia.Guia.agora = None
+                Etapa.vai('calculando a profundidade' + q, v(.85), v(.96), 4); iu.apply_marigold(ent, MG, save_dir=d, seed=semente, resolution=prof)
                 Etapa.vai('salvando as camadas' + q, v(.96), v(1), 1); iu.further_extr(d + '/x', rotate=False, save_to_psd=True, tblr_split=lados); entrega(d, f'{saida}/{m}', im); feitos.append(m)
             except Cancelado: raise
             except Exception as e:                             # um falhou: o outro ainda vale
                 traceback.print_exc(); torch.cuda.empty_cache(); avisos.append(f'o {dizer[m]} não conseguiu separar essa imagem'); shutil.rmtree(f'{saida}/{m}', ignore_errors=True)
                 if k == len(quais) - 1 and not feitos: raise
         fala(fim=True, segundos=round(time.time() - t), pico_gb=round(torch.cuda.max_memory_reserved() / 2**30, 1), aviso='; '.join(avisos), passadas=usou, modelos=feitos, semente=semente)
-    finally: shutil.rmtree(D, ignore_errors=True)
+    finally: guia.Guia.agora = None; shutil.rmtree(D, ignore_errors=True)
+def instrui(guias, tam, forca):
+    sim = {}
+    for n, p in guias or ():
+        m = np.array(Image.open(p).convert('L').resize(tam, Image.BILINEAR)) > 127
+        if m.any(): sim[n] = sim.get(n, False) | m
+    return guia.Guia(sim, forca=forca) if sim else None
+
+def rede(modelo=LD):
+    """O modelo pronto na placa, sem precisar de um recorte antes."""
+    if modelo not in redes:
+        from modules.layerdiffuse.vae import TransparentVAE
+        from modules.layerdiffuse.layerdiff3d import UNetFrameConditionModel
+        if torch.cuda.get_device_properties(0).total_memory < 30 * 2**30: redes.clear(); iu.layerdiff_pipeline = None; gc.collect(); torch.cuda.empty_cache()
+        p = iu.KDiffusionStableDiffusionXLPipeline.from_pretrained(modelo, trans_vae=TransparentVAE.from_pretrained(modelo, subfolder='trans_vae'), unet=UNetFrameConditionModel.from_pretrained(modelo, subfolder='unet'), scheduler=None)
+        for m in (p.vae, p.trans_vae, p.unet, p.text_encoder, p.text_encoder_2): m.to(dtype=torch.bfloat16, device='cuda')
+        redes[modelo] = p
+    redes[modelo].cache_tag_embeds(); return redes[modelo]
+def parte(img, saida, peca, W, H, caixa=None, guias=(), forca=2, res=1024, passos=30, semente=42, para=None, **_):
+    """Pede de novo so uma peca ao modelo. Peca da cabeca e vista de perto, em volta da caixa. Grava saida.png do tamanho W x H."""
+    Etapa.para = para; im = ImageOps.exif_transpose(Image.open(img)).convert('RGBA'); Etapa.vai('carregando o modelo', 0, .05, 1); p = rede(); A = np.array(im); cab = peca in guia.CABECA; ns = guia.CABECA if cab else guia.CORPO; quadra = iu.center_square_pad_resize
+    try:
+        guia.Guia.agora = instrui(guias, im.size, forca); pg, lado, pos = quadra(A, res, return_pad_info=True); x0 = y0 = 0; B = A
+        if cab and caixa:
+            x0, y0 = max(0, int(caixa[0] * im.width)), max(0, int(caixa[1] * im.height)); x1, y1 = min(im.width, int(caixa[2] * im.width) + 1), min(im.height, int(caixa[3] * im.height) + 1); B = A[y0:y1, x0:x1]; pg, lado, pos = quadra(B, res, return_pad_info=True)
+        seed_everything(semente); Etapa.vai('desenhando a peça', .05, .95, passos); g = torch.Generator('cuda').manual_seed(semente)
+        o = p(strength=1., num_inference_steps=passos, batch_size=1, generator=g, guidance_scale=1., prompt=ns, negative_prompt='', fullpage=pg, group_index=int(cab)).images[ns.index(peca)]
+    finally: guia.Guia.agora = None
+    o = np.array(Image.fromarray(o).resize((lado[0], lado[1]), Image.LANCZOS))[pos[1]:pos[1] + B.shape[0], pos[0]:pos[0] + B.shape[1]]
+    t = np.zeros_like(A); t[y0:y0 + B.shape[0], x0:x0 + B.shape[1]] = o; Image.fromarray(t).resize((W, H), Image.LANCZOS).save(saida + '.png', compress_level=1); fala(fim=True, cheio=round(float((t[..., 3] > 127).mean()), 5))
 
 def pecas(D):
     """As camadas do PSD oficial, da frente pra tras, sem mexer em nada: [(nome, imagem do tamanho da tela)]."""
@@ -116,6 +146,6 @@ def entrega(D, saida, im0):
 if __name__ == '__main__':
     fala(pronto=True, placa=torch.cuda.get_device_name())
     for l in sys.stdin:
-        try: faz(**json.loads(l))
+        try: d = json.loads(l); (parte if d.pop('fn', '') == 'parte' else faz)(**d)
         except Cancelado: torch.cuda.empty_cache(); fala(cancelado=True)
         except Exception as x: traceback.print_exc(); torch.cuda.empty_cache(); fala(erro=f'{type(x).__name__}: {x}')

@@ -2,6 +2,18 @@
 
 O Plasmia é um fork do See-through. As peças são as do modelo deles, sem retoque. O que mudou é a plataforma em volta: uma página pra rodar os dois modelos, comparar, editar as camadas e baixar o PSD.
 
+## 23/12/2026, segunda versão: instruir o recorte
+- **As marcas guiam o modelo.** O que você marca com pontos ou lápis e dá nome entra na geração do próprio See-through, passo a passo, como certeza. Se você diz que a saia faz parte da roupa de cima, ela sai na roupa de cima. Duas marcas do mesmo tipo (perna esquerda e perna direita) viram duas camadas.
+- **Instruções escritas antes do recorte.** Escreva “quadril, perna esquerda e perna direita” e a IA procura cada peça e avisa o modelo.
+- **Barra de pedir (Ctrl+Espaço).** Com uma camada selecionada, ou sem nenhuma, escreva o que fazer: “ficou junto esquerda e direita”, “faltou a clara do olho”, “separa em quadril e pernas”, “tira o excesso”.
+- **O que faltou vem do próprio See-through.** Ele roda de novo só pra aquela peça.
+- **Lápis (B).** Desenhe por alto a forma do que falta, do que sobra ou do que é cada peça. Contorno fechado se enche sozinho.
+- **Expandir antes de recortar.** Continua funcionando depois também, e o próximo recorte usa a imagem expandida.
+- **Nível de esforço e opções explicadas.** Cada opção diz o que faz. Entraram a força das instruções e o detalhe da profundidade.
+- **Corrigido:** a opção “Tirar o fundo antes” não fazia nada.
+- Sem marca e sem texto, o recorte continua igual ao do modelo, pixel por pixel.
+- As marcas foram provadas no modelo atual (v0.0.2). No do artigo (v0.0.1) o encaixe está pronto, mas ainda sem prova na placa.
+
 ## 23/12/2026
 - **Peças puras.** O recorte entrega as camadas exatamente como o See-through fez. A versão anterior misturava pedaços dos modelos, repintava e completava sozinha, e as peças saíam piores que as originais. Isso saiu.
 - **Escolha do modelo.** O atual (v0.0.2), o do artigo (v0.0.1) ou os dois. Com os dois, cada um abre numa aba, pra comparar lado a lado.

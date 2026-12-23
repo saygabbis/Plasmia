@@ -1,6 +1,6 @@
 """python gera.py SAIDA.ipynb"""
 import base64, json, os, sys
-ARQ = [f for f in ('motor.py', 'editor.html', 'arruma.py', 'fatia.py', 'servidor.py', 'nomes.py', 'olhos.py', 'ia.py') if os.path.exists(f)]
+ARQ = [f for f in ('motor.py', 'editor.html', 'arruma.py', 'fatia.py', 'guia.py', 'pedido.py', 'edita.py', 'servidor.py', 'nomes.py', 'olhos.py', 'ia.py') if os.path.exists(f)]
 cod = '\n'.join("open(M + '/%s', 'wb').write(base64.b64decode('%s'))" % (f, base64.b64encode((open(f, 'rb').read() if f.endswith('.pt') else open(f, 'rb').read().replace(b'\r\n', b'\n'))).decode() ) for f in ARQ)
 C1 = r'''#@title 1. Ligar (uma vez por sessão, uns 4 minutos) { display-mode: "form" }
 import subprocess, os, base64
