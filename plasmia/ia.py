@@ -220,14 +220,14 @@ def recorta_fundo(o, cor):
     return o, a
 # como pedir cada parte sem a IA desenhar as vizinhas junto
 ESCONDIDO = {'face': 'bare head skin (bald, no hair, no ears, no eyes)', 'neck': 'bare neck skin (only skin, no clothes)', 'leg': 'bare legs (only the legs, no clothes)', 'foot': 'bare feet (only the feet)', 'back hair': 'back hair (long hair seen from behind, no face)'}
-def completa(im, area, nome='', semente=0, passos=None, qual=''):
+def completa(im, area, nome='', semente=0, passos=None, qual='', livre=False):
     """im = camada RGBA do tamanho da tela; area = onde ela pode crescer. Devolve a camada completada; o que ja existia nao muda."""
     solido = im[..., 3] > 250; area = area & ~solido
     if area.sum() < 30: return im
     n = fundo_de(im); cor = np.array(FUNDOS[n], np.float32); a = im[..., 3:] / 255.; S = (im[..., :3] * a + cor * (1 - a)).astype(np.uint8); z = ni.binary_dilation(area, E8, 2) & ~solido; p = nome or 'piece'; p = ESCONDIDO.get(p, p)
     t = f"Replace the gray area by drawing the missing part of the {p}, continuing its shapes, folds, line art, colors and shading. Show only the {p}, whole, on a plain flat {n} background. Do not add anything else. Keep everything else identical."
     o = pinta(S, z, t, None, semente, passos, janela_de=solido, certo=solido, qual=qual, fundo=cor); c, k = recorta_fundo(o, cor); r = im.copy(); f = z[..., None]
-    if solido.sum() > 50:                                        # o que veio com cor que a peca nao tem sai fora
+    if solido.sum() > 50 and not livre:                                        # o que veio com cor que a peca nao tem sai fora
         ys, xs = np.nonzero(z); nova = z & (k > .5); e = alheio(im[..., :3].astype(np.float32), solido, c.astype(np.float32), z); g = max(2, round(max(np.ptp(ys), np.ptp(xs)) / 160)); e = ni.binary_opening(ni.binary_closing(e & z, E8, g), E8, g) & z
         if (e & nova).sum() > .45 * max(1, nova.sum()): return im            # quase tudo inventado: melhor deixar como o recorte deu
         k = np.where(ni.binary_dilation(e, E8, g) & z, 0, k)   # linha fina fica, mancha sai
@@ -250,7 +250,7 @@ def f_fundo(d):
 def f_etiquetas(d): return dict(t=etiquetas(Image.open(d['img'])))
 def f_completa(d):
     im = np.array(_abre(d['camada'])); ar = np.array(Image.open(d['area']).convert('L')) > 127
-    Image.fromarray(completa(im, ar, d.get('en') or (ingles(d['nome']) if d.get('nome') else ''), d.get('semente', 0), d.get('passos'), d.get('qual', ''))).save(d['sai'], compress_level=1); return {}
+    Image.fromarray(completa(im, ar, d.get('en') or (ingles(d['nome']) if d.get('nome') else ''), d.get('semente', 0), d.get('passos'), d.get('qual', ''), d.get('livre', False))).save(d['sai'], compress_level=1); return {}
 def f_refaz(d):
     """Redesenha a camada (ou so a area) seguindo a critica escrita."""
     im = np.array(_abre(d['camada'])); m = np.array(Image.open(d['area']).convert('L')) > 127; cs = cores(d['texto']); en = f'"{d["texto"]}" (instruction in Brazilian Portuguese)' + (f', using these colors: {", ".join(cs)}' if cs else ''); print('refazer:', en, file=sys.stderr, flush=True); n = fundo_de(im, ' '.join(cs)); cor = np.array(FUNDOS[n], np.float32); a = im[..., 3:] / 255.; S = (im[..., :3] * a + cor * (1 - a)).astype(np.uint8)

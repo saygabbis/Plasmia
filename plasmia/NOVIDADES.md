@@ -1,23 +1,16 @@
 # Novidades do Plasmia
 
-O Plasmia é um fork do See-through. O recorte continua sendo o do modelo deles. O que mudou é a escolha das peças, a montagem e o que é completado depois.
+O Plasmia é um fork do See-through. As peças são as do modelo deles, sem retoque. O que mudou é a plataforma em volta: uma página pra rodar os dois modelos, comparar, editar as camadas e baixar o PSD.
 
-## 22/12/2026
-- **Dois modelos do See-through.** Depois das três rodadas do modelo atual (v0.0.2) roda também o do artigo (v0.0.1). Dele só entra o que o outro perdeu, como chapéu, visor ou bolsa, e o cabelo é limpo por baixo. Se ele falhar, o recorte segue sem ele.
-- **Dividir em partes.** Selecione um braço ou uma perna e escolha as partes, com observação se quiser ("separa a manga da pele e faz a mão inteira por baixo"). O que se vê não muda; a IA só desenha o que o tecido esconde, e avisa.
-- **Já é uma peça só.** Um PNG com fundo transparente abre direto como camada, sem passar pelo recorte.
-- **Três tamanhos.** O modelo roda em 768, 1024 e 1280 e acerta coisas diferentes em cada um. O Plasmia fica com o melhor corpo, a melhor cabeça e troca uma peça só quando a outra é claramente melhor.
-- **Peças inteiras.** Uma peça não é mais pintada por cima da outra. Pedaço repetido ou inventado sai.
-- **Esquerda e direita.** Braços, pernas, botas e sapatos saem separados, cada um na sua ordem. Pernas cruzadas também se separam.
-- **Objetos colados se soltam.** Bolsa que veio grudada no braço vira camada própria, com a parte que ficava escondida.
-- **Mãos juntas.** Se as duas mãos vêm no mesmo braço, a de trás volta pro braço dela, com o punho. Os dedos escondidos vêm da outra mão, espelhada e encaixada por baixo.
-- **Fone inteiro**, com o enfeite do outro lado da cabeça.
-- **Óculos sem cabelo.** A mecha que vinha presa neles volta pro cabelo.
-- **Enfeites do cabelo** (estrela, presilha) em camada própria, com o cabelo fechado por baixo.
-- **Nomes.** O que a mão segura não é mais tratado como sobra do fundo.
-- **Parte de dentro do chapéu** em camada própria, atrás da cabeça.
-- **Íris inteira**, presa ao branco do olho.
-- **Completar só o necessário.** Só continua por trás a peça que termina em corte seco. Antes, isso inventava mechas no cabelo.
-- **Franja e laterais** pelo botão, como segundo passo. O padrão é o cabelo da frente inteiro.
-- **Níveis de esforço** refeitos: Rápido, Normal, Caprichado e Máximo.
-- **Lascas voltam pra peça dona**, sem mudar o desenho. O pescoço da Bruxa era uma camada solta chamada "comida".
+## 23/12/2026
+- **Peças puras.** O recorte entrega as camadas exatamente como o See-through fez. A versão anterior misturava pedaços dos modelos, repintava e completava sozinha, e as peças saíam piores que as originais. Isso saiu.
+- **Escolha do modelo.** O atual (v0.0.2), o do artigo (v0.0.1) ou os dois. Com os dois, cada um abre numa aba, pra comparar lado a lado.
+- **Painel mais simples.** Modelo, fundo, esquerda e direita, resolução, passos e semente.
+- **Edição só quando você pede.** Dividir em partes, completar, refazer, mechas, franja e laterais continuam nos botões. Nenhum roda sozinho.
+- **PSD como entrada.** Um PSD abre com as camadas dele.
+
+## Plataforma
+- Abas com fila, desfazer e refazer, rascunho rápido e projeto que dá pra salvar e abrir outro dia.
+- Unir, dividir, mover pedaço, renomear e apagar camadas. Baixa em PSD ou PNGs.
+- Um PNG com fundo transparente abre direto como peça.
+- Se um dos modelos falhar numa imagem, o resultado do outro continua valendo.

@@ -34,5 +34,8 @@ def inteira(iris, branco_im, tampa):
     perto = bola | (ro < 1 + 1.5 / min(rx, ry)); perto &= ~vista & (z | ni.binary_dilation(z, E8, 3)); al = np.clip((1 - ro) * min(rx, ry) + .5, 0, 1) * perto; af = a / 255.; novo = af + (1 - af) * al; k = perto & (a < 255) & (novo > 0)      # a iris que ja existe por cima, a parte nova por baixo: sem risco na emenda
     im[k, :3] = np.clip((t[k] * af[k, None] + cor[k] * ((1 - af[k]) * al[k])[:, None]) / novo[k, None], 0, 255); im[..., 3] = np.where(k, novo * 255, a).astype(np.uint8)
     fundo = branco_im.copy(); v = (a > 8) & (branco_im[..., 3] < 255)       # a parte a mostra tem que ter branco por tras, senao a mascara come a iris
-    if b.any(): iy, ix = ni.distance_transform_edt(~ni.binary_erosion(b, E8, 1) if ni.binary_erosion(b, E8, 1).any() else ~b, return_distances=False, return_indices=True); fundo[v, :3] = branco_im[iy, ix, :3][v]; fundo[v, 3] = 255
+    if b.any(): iy, ix = ni.distance_transform_edt(~ni.binary_erosion(b, E8, 1) if ni.binary_erosion(b, E8, 1).any() else ~b, return_distances=False, return_indices=True); fundo[v, :3] = branco_im[iy, ix, :3][v]; fundo[v, 3] = np.where(a[v] > 100, 255, np.maximum(fundo[v, 3], a[v]))
+    s_ = max(1., rx * .05); liso = np.clip(cv2.GaussianBlur((ni.binary_closing(np.pad(fundo[..., 3] > 100, 9), E8, 4)[9:-9, 9:-9]).astype(np.float32), (0, 0), s_) * 3 - .6, 0, 1) * 255; soma = (liso > fundo[..., 3]) & ~(b & (branco_im[..., 3] > 250))      # beirada lisa em vez de escadinha
+    if b.any(): fundo[soma, :3] = np.where((fundo[soma, 3] > 100)[:, None], fundo[soma, :3], branco_im[iy, ix, :3][soma]); fundo[soma & (tampa | v), 3] = liso[soma & (tampa | v)].astype(np.uint8)
+    pinga = (a > 0) & (ro > 1.03) & tampa; im[pinga, 3] = np.minimum(im[pinga, 3], np.clip((1.06 - ro[pinga]) * min(rx, ry) + .5, 0, 1) * 255).astype(np.uint8)      # ponta fora da bolinha, embaixo do cilio
     return im, fundo, z
