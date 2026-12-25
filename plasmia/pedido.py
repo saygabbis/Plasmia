@@ -50,6 +50,8 @@ def entende(texto, camadas=0, area=False):
         if (re.search(SEPARA, b) or l == 'ambos') and l == 'ambos' and len(so) <= 1 and (camadas or ps): r.append(dict(acao='lados', parte=next(iter(so), ''))); continue
         if re.search(SEPARA, b) and ps: r.append(dict(acao='separar', partes=ps)); continue
         if re.search(r'\b(é|são|eh|sao)\b', b) and len(ps) == 1 and (area or camadas): r.append(dict(acao='separar' if area else 'renomear', partes=ps, nome=ps[0])); continue
+        m = re.search(r'\b(?:iss?[ot]o?|ess[ae]s?|est[ae]s?|aqui|a[íi]|parte|peça)\b.*?\b(?:é|são|eh|sao)\s+(?:só\s+)?(?:o|a|os|as|uma?|d[oa]s?)\s+([a-zà-ú][\wà-ú-]*(?: (?:d[aeo]s?|com) [\wà-ú-]+| [\wà-ú-]+)?)$', b)
+        if m and not ps and (area or camadas == 1): r.append(dict(acao='separar' if area else 'renomear', partes=[m[1]], nome=m[1])); continue      # nome que nao esta no vocabulario (cinto, laco, bolso): vale como a pessoa escreveu
         if ps and re.fullmatch(r'[\wçãéíóáêô, -]+', b) and not camadas: r += [dict(acao='faltou', parte=p) for p in ps]; continue
         if len(ps) > 1: r.append(dict(acao='separar', partes=ps)); continue
         if camadas: r.append(dict(acao='refazer', texto=f)); continue

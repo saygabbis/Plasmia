@@ -14,5 +14,14 @@ Regra que vale sempre: nada mexe nas peças sem a pessoa pedir. O teste `teste_p
 ## Tirado do recorte em 23/12/2026
 A mistura dos dois modelos, as três rodadas, a correção de cor, a íris inteira e o completar automático pioravam as peças. Está no histórico do Git, até o commit 6c2daf3.
 
+## Como a gente trabalha
+1. O pedido vira uma mudança na plataforma, nunca um retoque escondido nas peças.
+2. Testes com motor de mentira no PC (`testes/roda_testes.sh`).
+3. Prova com as IAs de verdade, sempre ao lado do recorte sem marca, olhando peça por peça.
+4. Branch `em-teste` primeiro; `main` só depois da prova.
+
 ## Falta
+- Ver na placa o que está “Em teste” no `NOVIDADES.md`.
+- Saia gerada pelo lápis: a parte nova parece uma segunda camada. Ideia: pedir a continuação com a borda de baixo dentro da área redesenhada.
+- “Faltou a clara do olho” quando ela já existe cria uma peça a mais. Ideia: avisar que já existe.
 - Treino do modelo: só depois de avisar o custo.

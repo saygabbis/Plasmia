@@ -2,7 +2,7 @@
 import sys,os,time,io,json,tempfile
 A=os.path.dirname(os.path.abspath(__file__)); sys.path.insert(0,A+'/..'); import numpy as np
 from PIL import Image; import servidor as S, edita as Ed; from fastapi import FastAPI; from fastapi.testclient import TestClient
-T=tempfile.mkdtemp(); mg=S.Plasmia(T+'/abas',[sys.executable,A+'/falso.py'],env=dict(os.environ,PASSO='.01',ANOTA=T+'/an'),ajuda=[sys.executable,A+'/falso_ia.py']); app=FastAPI()
+T=tempfile.mkdtemp(); mg=S.Plasmia(T+'/abas',[sys.executable,A+'/falso.py'],env=dict(os.environ,PASSO='.01',DOIS='1',ANOTA=T+'/an'),ajuda=[sys.executable,A+'/falso_ia.py']); app=FastAPI()
 async def quem(q): return True
 app.include_router(S.rotas(mg,quem)); c=TestClient(app); c.headers['x-plasmia']='1'; ok=0
 def t(n,v,d=''):
@@ -38,6 +38,12 @@ t('marca com desenho guardada',E(i,op='marcas',marcas=ms).status_code==200 and l
 m=corta(i,texto='quero a orelha separada e também o cachorro',modelo='atual'); d=[x for x in an() if x.get('fn')!='parte'][-1]; g=[x[0] for x in d['guias']]; print('  ',g,N(m),m['msg'])
 t('o modelo recebe as marcas e o texto',g.count('legwear')==2 and 'bottomwear' in g and 'ears' in g and d['forca']==2); t('cada marca com seu nome',{'perna esquerda','perna direita','saia'}<=set(N(m))); a=mg.abas[i]
 t('nada sobra na pasta',not [x for x in os.listdir(a.dir) if x.startswith('tmp_')])
+m=corta(i,modelo='dois'); par=mg.abas.get(a.m.get('par')); t('modelo do artigo tambem ganha os nomes',par is not None and {'perna esquerda','perna direita','saia'}<={x['nome'] for x in par.v['camadas']},par and [x['nome'] for x in par.v['camadas']])
+sa=next(x for x in m['versao']['camadas'] if x['nome']=='saia'); z=np.zeros((a.v['H'],a.v['W']),bool); z[sa['y']:sa['y']+sa['h'],sa['x']:sa['x']+sa['w']]=1; cs0=[dict(x) for x in a.v['camadas']]; rep=a.camada(a.cheia(sa),'roupa de cima repetida'); r,_=a.aplica(None,cs0+[rep],[('saia','bottomwear',z)]); t('peca repetida sai e as outras ficam',{x['id'] for x in r}=={x['id'] for x in cs0},[x['nome'] for x in r])
+zz=np.zeros_like(z); base=[dict(x,nome='roupa de baixo') if x['nome']=='saia' else x for x in a.v['camadas']]; r,av=a.aplica(None,base,[('quadril','bottomwear',zz),('gravata','neckwear',zz)]); t('nome escrito sem lugar vai pra peca do modelo',[x['id'] for x in r if x['nome']=='quadril']==[sa['id']] and len(r)==len(base) and len(av)==1 and 'gravata' in av[0],av)
+g0=a.achado; a.m['ajustes']['texto']='quadril, perna esquerda'
+def finge(ia,arq,p,busca,W,H): u=np.zeros((H,W),bool); u[300:600 if p=='quadril' else 590,100:200]=1; return u
+mk=a.m['marcas']; a.m['marcas']=[]; a.achado=finge; r,av=a.instrucoes(1); a.achado=g0; a.m['marcas']=mk; t('resto de sobreposicao nao vira peca',[(x[0],bool(x[2].any())) for x in r]==[('quadril',False),('perna esquerda',True)],r)
 E(i,op='marcas',marcas=[]); m=corta(i,modelo='atual'); t('sem marca nao guia',an()[-1]['guias']==[] and m['versao']['acao']=='recortar')
 # ---- balaozinho
 cs=m['versao']['camadas']; ref=lambda:np.array(a.monta(a.v['camadas'])).astype(int); R0=ref(); g=max((x for x in cs if 'cabelo' not in x['nome']),key=lambda x:x['w']*x['h']); n=len(cs)

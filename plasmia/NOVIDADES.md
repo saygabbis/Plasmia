@@ -2,6 +2,14 @@
 
 O Plasmia é um fork do See-through. As peças são as do modelo deles, sem retoque. O que mudou é a plataforma em volta: uma página pra rodar os dois modelos, comparar, editar as camadas e baixar o PSD.
 
+## Em teste (branch `em-teste`)
+- **Marcas provadas nos dois modelos**, na A100, em resolução normal. O modelo do artigo passou a receber os nomes das marcas e do texto, e não repete mais a peça marcada (a saia saía duas vezes).
+- **Nome escrito que não vira caco.** “Quadril” saía como um risquinho quando a saia já estava em outra peça. Agora o nome vai pra peça que o modelo separou, ou um aviso diz que não achou.
+- **“Essa parte é o cinto”** recorta e dá nome ao que foi desenhado, mesmo que o nome não esteja no vocabulário. Antes a IA inventava um cinto.
+- **IA de desenho sem ida e volta na memória.** Quando não cabe tudo na placa, uma cópia fixa fica na memória comum. Falta medir com o modelo de verdade.
+- **Refazer numa cor escura** pede pra manter traço, dobras e sombra. Falta ver o resultado.
+- **O link não cai mais** quando uma célula do Colab é interrompida.
+
 ## 23/12/2026, segunda versão: instruir o recorte
 - **As marcas guiam o modelo.** O que você marca com pontos ou lápis e dá nome entra na geração do próprio See-through, passo a passo, como certeza. Se você diz que a saia faz parte da roupa de cima, ela sai na roupa de cima. Duas marcas do mesmo tipo (perna esquerda e perna direita) viram duas camadas.
 - **Instruções escritas antes do recorte.** Escreva “quadril, perna esquerda e perna direita” e a IA procura cada peça e avisa o modelo.
@@ -12,7 +20,6 @@ O Plasmia é um fork do See-through. As peças são as do modelo deles, sem reto
 - **Nível de esforço e opções explicadas.** Cada opção diz o que faz. Entraram a força das instruções e o detalhe da profundidade.
 - **Corrigido:** a opção “Tirar o fundo antes” não fazia nada.
 - Sem marca e sem texto, o recorte continua igual ao do modelo, pixel por pixel.
-- As marcas foram provadas no modelo atual (v0.0.2). No do artigo (v0.0.1) o encaixe está pronto, mas ainda sem prova na placa.
 
 ## 23/12/2026
 - **Peças puras.** O recorte entrega as camadas exatamente como o See-through fez. A versão anterior misturava pedaços dos modelos, repintava e completava sozinha, e as peças saíam piores que as originais. Isso saiu.

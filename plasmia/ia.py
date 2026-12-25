@@ -139,12 +139,41 @@ def etiquetas(im, corte=.15):
 def _klein():
     from diffusers import Flux2KleinPipeline
     p = Flux2KleinPipeline.from_pretrained(KLEIN, torch_dtype=torch.bfloat16).to(G); p.set_progress_bar_config(disable=True); return p
+class Vaivem:
+    """Placa sem espaco pro modelo inteiro: a copia de verdade fica parada na memoria comum e so a ida pra placa custa tempo. A volta e largar a copia da placa.
+    (O enable_model_cpu_offload copia tudo de volta a cada etapa e levava minutos no Colab.)"""
+    def __init__(s, m, sozinho=False):
+        s.m = m; s.la = False; s.casa = []
+        for t in [*m.parameters(), *m.buffers()]:
+            c = t.data.to('cpu')
+            try: c = c.pin_memory()
+            except RuntimeError: pass                          # sem memoria presa vai igual, so mais devagar
+            t.data = c; s.casa.append((t, c))
+        m.register_forward_pre_hook(lambda *_: s.traz())
+        if sozinho: m.register_forward_hook(lambda *_: s.larga())
+    def traz(s):
+        if s.la: return
+        s.la = True
+        with torch.inference_mode(False), torch.no_grad():
+            for t, c in s.casa: t.data = c.to(G, non_blocking=True)
+        torch.cuda.synchronize()
+    def larga(s):
+        if not s.la: return
+        s.la = False
+        for t, c in s.casa: t.data = c
+        torch.cuda.empty_cache()
+def vaivem(p):
+    vs = [Vaivem(p.text_encoder, True), Vaivem(p.transformer)]; p.vae.to(G); C = type(p)
+    def chama(s, *a, **k):
+        try: return C.__call__(s, *a, **k)
+        finally: [v.larga() for v in vs]
+    p.__class__ = type(C.__name__, (C,), dict(__call__=torch.no_grad()(chama), _execution_device=property(lambda s: torch.device(G)))); return p
 def _qwen():
     from diffusers import QwenImageEditPlusPipeline
     p = QwenImageEditPlusPipeline.from_pretrained(QWEN, torch_dtype=torch.bfloat16, local_files_only=True); p.load_lora_weights(LUZ, weight_name='Qwen-Image-Edit-2511-Lightning-4steps-V1.0-bf16.safetensors', local_files_only=True); p.fuse_lora(); p.unload_lora_weights(); p.set_progress_bar_config(disable=True)
     p.transformer.enable_layerwise_casting(storage_dtype=torch.float8_e4m3fn, compute_dtype=torch.bfloat16)           # metade da memoria
-    if torch.cuda.mem_get_info()[0] > 52 * 2**30: p.to(G)
-    else: p.enable_model_cpu_offload()
+    if torch.cuda.mem_get_info()[0] > 70 * 2**30: p.to(G)      # precisa sobrar lugar pro motor recortar ao mesmo tempo
+    else: vaivem(p)
     return p
 def pintor(qual):
     """Qwen desenha melhor; o klein e a reserva rapida (e enquanto o Qwen ainda esta baixando)."""
@@ -269,7 +298,7 @@ def f_completa(d):
 def f_refaz(d):
     """Redesenha a camada (ou so a area) seguindo a critica escrita."""
     im = np.array(_abre(d['camada'])); m = np.array(Image.open(d['area']).convert('L')) > 127; cs = cores(d['texto']); en = f'"{d["texto"]}" (instruction in Brazilian Portuguese)' + (f', using these colors: {", ".join(cs)}' if cs else ''); print('refazer:', en, file=sys.stderr, flush=True); n = fundo_de(im, ' '.join(cs)); cor = np.array(FUNDOS[n], np.float32); a = im[..., 3:] / 255.; S = (im[..., :3] * a + cor * (1 - a)).astype(np.uint8)
-    p = ingles(d['nome']); t = f"Edit this {p}: {en}. Same position, size and drawing style. Show only the {p}, on a plain flat {n} background."; solido = im[..., 3] > 250
+    p = ingles(d['nome']); t = f"Edit this {p}: {en}. Same position, size, silhouette and drawing style. Keep the line art, folds and cel shading visible, even on a very dark or plain color. Show only the {p}, on a plain flat {n} background."; solido = im[..., 3] > 250
     o = pinta(S, m, t, None, d.get('semente', 0), d.get('passos'), janela_de=solido, buraco=False, certo=solido); c, k = recorta_fundo(o, cor); r = im.copy(); r[m] = np.concatenate([c, (k * 255)[..., None]], 2)[m].astype(np.uint8); Image.fromarray(r).save(d['sai'], compress_level=1); return {}
 def f_pinta(d):
     S = np.array(branco(Image.open(d['img']))); m = np.array(Image.open(d['area']).convert('L')) > 127

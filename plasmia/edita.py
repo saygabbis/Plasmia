@@ -69,6 +69,7 @@ class Pedidos:
             r.append((g['nome'], pedido.tag(g['nome']), m)); ja.add(g['nome'].lower())
         tx = s.m['ajustes'].get('texto') or ''; ps = pedido.partes(tx); busca = {}
         if tx.strip() and not ps: av.append('não reconheci nenhuma peça no texto; use nomes como perna, orelha, saia')
+        escrito = len(r); achou = lambda m: m is not None and m.sum() >= 30
         for p in ps:
             if p in ja or not pedido.tag(p): continue
             m = None
@@ -76,16 +77,17 @@ class Pedidos:
                 diz(f'procurando “{p}”')
                 try: m = s.achado(ia, arq, p, busca, W, H)
                 except Falha as e: print('texto', e, file=sys.stderr)
-            if m is None: av.append(f'não achei “{p}” pelo texto; marque com o lápis'); continue
-            r.append((p, pedido.tag(p), m))
+            r.append((p, pedido.tag(p), m if achou(m) else np.zeros((H, W), bool)))
+        inteiras = [x[2].sum() for x in r]
         for i, (n, t, m) in enumerate(r):                      # dois pedidos no mesmo lugar: fica com o menor, que e o mais especifico
             for j, (_, _, o) in enumerate(r):
-                if j != i and o.sum() < m.sum(): m = m & ~o
+                if j != i and 0 < o.sum() < m.sum(): m = m & ~o
+            if i >= escrito and m.sum() < max(30, .3 * inteiras[i]): m = np.zeros((H, W), bool)      # so um resto, ou nao achou: nao vira peca, mas o nome vai pra peca que o modelo fizer
             r[i] = (n, t, m)
-        return [x for x in r if x[2].sum() >= 30], av
+        return [x for i, x in enumerate(r) if x[2].sum() >= 30 or i >= escrito], av
     def aplica(s, ia, cams, ins, diz=lambda x: None):
         """Depois do recorte: cada instrucao ganha a sua camada, com o nome escrito. O modelo ja foi guiado; aqui so se da o nome e se reparte o que ele junta (as duas pernas)."""
-        W, H = s.v['W'], s.v['H']; av = []; por = {}
+        W, H = s.v['W'], s.v['H']; av = []; por = {}; so_nome = [(n, t) for n, t, m in ins if not m.any()]; ins = [x for x in ins if x[2].any()]
         for n, t, m in ins: por.setdefault(t, []).append((n, cv2.resize(m.astype(np.uint8), (W, H), interpolation=cv2.INTER_AREA if m.shape[0] > H else cv2.INTER_LINEAR) > 0))
         for t, l in por.items():
             meus = [c for c in cams if t and s.mesma(c['nome'], t)]; cheias = {c['id']: s.cheia(c) for c in meus}; tudo = np.zeros((H, W), bool)
@@ -109,6 +111,21 @@ class Pedidos:
                 diz(f'separando “{n}”')
                 try: cams, _, _ = s.criar(ia, cams, m, n, True)
                 except Falha as e: av.append(str(e))
+        # a mesma peca em dois tipos (a saia na roupa de cima, como foi dito, e outra igual na roupa de baixo): fica a que foi marcada
+        area = {t: np.any([m for _, m in l], 0) for t, l in por.items() if t}; dono = {t: [c for c in cams if c['nome'] in {n for n, _ in por[t]} or s.mesma(c['nome'], t)] for t in area}; ids = {c['id'] for l in dono.values() for c in l}
+        for t, m in area.items():
+            z = np.zeros((H, W), bool)
+            for c in dono[t]: z |= s.cheia(c)[..., 3] > 60
+            z &= m
+            if z.sum() < 200: continue
+            for c in [c for c in cams if c['id'] not in ids]:
+                q = s.cheia(c)[..., 3] > 60
+                if (q & z).sum() > .8 * (q | z).sum(): cams = [x for x in cams if x['id'] != c['id']]
+        dados = {n for n, _, _ in ins}
+        for n, t in so_nome:
+            q = [c for c in cams if s.mesma(c['nome'], t) and c['nome'] not in dados and not any(c['nome'].startswith(x + ' ') for x in dados)]
+            if len(q) == 1: cams = [dict(c, nome=n) if c is q[0] else c for c in cams]; dados.add(n)
+            else: av.append(f'não achei “{n}” pelo texto; marque com o lápis')
         return cams, av
     @staticmethod
     def mesma(nome, t):

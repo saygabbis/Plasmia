@@ -1225,7 +1225,7 @@ class Plasmia:
                     def le_marcas(x): a.m.update(etapa=x, k=.01); s.uso = time.time()
                     try: a.ins, a.ins_av = a.instrucoes(s.ia, le_marcas)
                     except Exception as e: import traceback; traceback.print_exc(); a.ins_av = ['não consegui usar as marcas nesse recorte']
-                    gs = [(t, m) for t, m in ((t, a.temp(m, f'g{i}')) for i, (_, t, m) in enumerate(a.ins) if t) if t != 'eyes']
+                    gs = [(t, m) for t, m in ((t, a.temp(m, f'g{i}')) for i, (_, t, m) in enumerate(a.ins) if t and m.any()) if t != 'eyes']
                 p.stdin.write(json.dumps(dict(guias=gs, img=f"{a.dir}/img/{a.fonte()}", recorte=rec, saida=sai, para=para, **a.m['ajustes'])) + '\n'); p.stdin.flush()
                 while True:
                     r = s.le(p); s.uso = time.time()
@@ -1246,7 +1246,7 @@ class Plasmia:
     def dir_tmp(s): d = s.raiz + '/../tmp'; os.makedirs(d, exist_ok=True); return d
     def entrega(s, a, sai):
         """Um modelo: entra na aba. Os dois: o atual fica na aba e o do artigo abre na aba ao lado, pra comparar."""
-        ms = [m for m in MODELOS if os.path.isdir(f'{sai}/{m}')]; ns = []
+        ms = [m for m in MODELOS if os.path.isdir(f'{sai}/{m}')]; ns = []; ins, ins_av = list(getattr(a, 'ins', [])), list(getattr(a, 'ins_av', []))   # recebe() limpa as da primeira aba
         for k, m in enumerate(ms or ['']):
             b = a
             if k:
@@ -1255,7 +1255,7 @@ class Plasmia:
                 if b is None or b is a or b.id in s.atual or b in s.fila or b.m.get('tarefa'):
                     b = Aba(s.raiz); os.makedirs(b.dir + '/img', exist_ok=True); shutil.copy(f"{a.dir}/img/{a.fonte()}", f"{b.dir}/img/{a.fonte()}")
                     b.m.update(nome=limpa_nome(f"{a.m['nome']} ({MODELOS[m]})"), entrada=a.fonte(), tem_alfa=a.m.get('tem_alfa'), tam=a.m.get('tam'), criada=a.m['criada'] + 1e-3); a.m['par'] = b.id
-                b.m['ajustes'] = dict(a.m['ajustes'], modelo=m); b.m['marcas'] = json.loads(json.dumps(a.m.get('marcas', []))); b.ins, b.ins_av = getattr(a, 'ins', []), []
+                b.m['ajustes'] = dict(a.m['ajustes'], modelo=m); b.m['marcas'] = json.loads(json.dumps(a.m.get('marcas', []))); b.ins, b.ins_av = ins, []
             with b.t: ns.append(s.recebe(b, f'{sai}/{m}' if m else sai, a.fonte())); b.m['modelo'] = m
             if k: b.m.update(sit='pronta', msg=f'{ns[-1]} camadas do {MODELOS[m]}.'); b.grava(); s.abas[b.id] = b
         return ' + '.join(map(str, ns))
@@ -1464,6 +1464,9 @@ def pagina(mg, senha=None, **k):
     import gradio as gr
     with gr.Blocks(title='Plasmia') as app:
         gr.HTML('<p style="font-size:18px">Abrindo o editor... <a href="plasmia/">clique aqui se ele não abrir</a></p>'); app.load(None, None, None, js="() => { location.replace(location.href.split(/[?#]/)[0].replace(/\\/?$/, '/') + 'plasmia/') }")
+    try:                                                       # interromper uma celula do Colab nao pode derrubar o link
+        import functools, types, gradio.tunneling as gt; gt.subprocess = types.SimpleNamespace(**{**vars(subprocess), 'Popen': functools.partial(subprocess.Popen, start_new_session=True)})
+    except Exception as e: print('link', repr(e), file=sys.stderr)
     app.launch(auth=('plasmia', senha) if senha else None, prevent_thread_lock=True, inline=False, quiet=True, **k)
     async def quem(q): return 'local' if not senha else await app.app.get_current_user(q)
     n = len(app.app.router.routes); app.app.include_router(rotas(mg, quem)); R = app.app.router.routes; R[:] = R[n:] + R[:n]   # antes das rotas do Gradio

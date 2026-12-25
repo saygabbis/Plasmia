@@ -149,3 +149,4 @@ if __name__ == '__main__':
         try: d = json.loads(l); (parte if d.pop('fn', '') == 'parte' else faz)(**d)
         except Cancelado: torch.cuda.empty_cache(); fala(cancelado=True)
         except Exception as x: traceback.print_exc(); torch.cuda.empty_cache(); fala(erro=f'{type(x).__name__}: {x}')
+        else: torch.cuda.empty_cache()                         # a sobra volta pra placa: as outras IAs moram nela
